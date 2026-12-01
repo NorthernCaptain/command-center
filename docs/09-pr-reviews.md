@@ -330,3 +330,11 @@ Then `gh pr merge <n> --merge --delete-branch --match-head-commit <sha>`
 (merge commit, only the head that was checked). The usual merged handling follows
 in the same poll (deliverable merged, close-out). A failed merge logs
 `pr_auto_merge_failed` once per head commit.
+
+A minute after a task's agent goes idle (or done), the watcher polls
+that task again, unless the agent is at work again by then (the same busy
+check). So a PR held back only by its busy agent merges, and the agent's
+feedback answers are verified, without waiting for the next timer round.
+This is every idle transition of every task, an extra `pollTask` each (it
+skips a task that is not watched). Any other agent state within the minute
+drops the re-check; a later idle event restarts the minute.

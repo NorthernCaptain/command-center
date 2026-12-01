@@ -32,7 +32,11 @@ import {
     openManual,
 } from "../contracts/lifecycle.js"
 import { enqueueCloseOut as defaultEnqueueCloseOut } from "../agent/jobs/close_out.js"
-import { currentRound, feedbackDedupeKey } from "../contracts/feedback.js"
+import {
+    currentRound,
+    feedbackDedupeKey,
+    hasAgentMarker,
+} from "../contracts/feedback.js"
 import { AppError, NotFoundError } from "../util/errors.js"
 import { systemClock } from "../util/clock.js"
 import { nullLogger } from "../util/logger.js"
@@ -105,6 +109,11 @@ export const KNOWN_BOTS = [
 ]
 const TRIVIAL_BODIES = new Set(["lgtm", ":+1:", "👍", "thanks", "thank you"])
 const CLOSED_REASON = "PR closed without merge"
+/** Something of the task landed: a merged PR or a "no change" repo. */
+const landed = (task) =>
+    (task.deliverables || []).some(
+        (d) => d.merged_at || d.disposition === "no_change"
+    )
 const RECORD_REASON = "SOC2 change record missing"
 const ROUND_EVENT = "feedback_round_delivered"
 const ROUND_FAILED_EVENT = "feedback_round_failed"
@@ -127,6 +136,16 @@ const DELIVERED = new Set(["sent", "queued"])
 const BLOCKED_REASON = "Agent blocked — feedback waiting"
 const FEEDBACK_REASON = "PR feedback"
 const WATCHER_ERROR = "PR watcher:"
+// a GitHub server error (gh prints "HTTP 503: ..." or "Server Error (HTTP
+// 502)"): usually an outage of a few minutes, so a task shows it only after
+// TRANSIENT_POLLS polls in a row fail with nothing but these
+const TRANSIENT_RE = /\bHTTP 5\d\d\b/
+const TRANSIENT_POLLS = 2
+
+/** True when every message is a GitHub server (5xx) error. */
+export function transientOnly(messages) {
+    return messages.length > 0 && messages.every((m) => TRANSIENT_RE.test(m))
+}
 const ACTOR = "system"
 
 /** Runtime setting (default on): merge task PRs GitHub lets us merge. */
@@ -139,6 +158,13 @@ export const AUTO_MERGE_SETTING = "github.auto_merge"
  */
 const MERGEABLE_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"])
 const CONFLICT_REASON = "PR merge conflict: prompt not delivered"
+/**
+ * herdr agent states in which a task's agent is not at work: a minute after
+ * the agent gets there (and is still not at work), the task is polled again,
+ * so a PR the agent was holding up merges without waiting for the timer.
+ */
+const AGENT_IDLE_STATES = new Set(["idle", "done"])
+const IDLE_RECHECK_MS = 60000
 
 /** Does GitHub see a merge conflict with the base branch? */
 export function hasConflict(pr) {
@@ -225,6 +251,11 @@ export function isTrivialBody(body) {
  */
 export function classify(raw, { prAuthor = null, actionableBots = [] } = {}) {
     if (raw.kind === "ci_failure") return true
+    // posted by the task's agent: from the PR author's account (Leo's), so
+    // only the marker tells. Anyone else's marker is ignored: a reviewer
+    // cannot hide a comment from the agent with it.
+    if (prAuthor && same(raw.author, prAuthor) && hasAgentMarker(raw.body))
+        return false
     if (isBot(raw.author, raw.authorType, actionableBots)) return false
     // A reviewer bot we act on (actionableBots) raises work with its review
     // comments, but its replies inside a thread are conversation: acting on
@@ -460,6 +491,7 @@ export function createPrWatcher({
     enqueueCloseOut = defaultEnqueueCloseOut,
     pollMinutes = 15,
     startDelayMs = 5000,
+    idleRecheckMs = IDLE_RECHECK_MS,
     actionableBots = [],
 }) {
     const now = () => clock.now().toISOString()
@@ -472,6 +504,8 @@ export function createPrWatcher({
     const candidateMap = new Map() // taskId -> Map(repo -> [{repo,url,number,reason}])
     let pollAllRun = null
     let timer = null
+    const idleTimers = new Map() // taskId -> idle re-check timer
+    let unsubscribeBus = null
     let running = false
     let stopping = false
 
@@ -589,6 +623,22 @@ export function createPrWatcher({
             },
             { reason }
         )
+    }
+
+    const transientStreak = new Map() // task id -> polls failed with 5xx only
+
+    /**
+     * Record this poll's errors on the task. Polls that fail only with
+     * GitHub server errors leave the flag alone until TRANSIENT_POLLS of them
+     * come in a row; any other error is flagged at once.
+     */
+    async function reportErrors(taskId, messages) {
+        if (transientOnly(messages)) {
+            const n = (transientStreak.get(taskId) || 0) + 1
+            transientStreak.set(taskId, n)
+            if (n < TRANSIENT_POLLS) return
+        } else transientStreak.delete(taskId)
+        await setError(taskId, messages.join("; ").slice(0, 300))
     }
 
     async function setError(taskId, message) {
@@ -1161,7 +1211,7 @@ export function createPrWatcher({
         const done = new Set()
         for (const d of task.deliverables || []) {
             if (!d.pr) continue
-            if (d.merged_at) {
+            if (d.merged_at || d.closed_at) {
                 done.add(d.pr)
                 continue
             }
@@ -1528,7 +1578,55 @@ export function createPrWatcher({
         )
     }
 
+    /**
+     * Record on `d` that its PR closed without merge: it no longer blocks
+     * Done or the close-out. Also drops an old "PR closed without merge"
+     * Now flag (set before closed PRs counted as settled) once something
+     * of the task landed. Returns the task.
+     */
+    async function markClosed(taskId, d, pr) {
+        const at = pr.closedAt ? new Date(pr.closedAt).toISOString() : now()
+        return mutateTask(
+            taskId,
+            (task) => {
+                const hit = task.deliverables.some(
+                    (x) => x.pr === d.pr && !x.merged_at && !x.closed_at
+                )
+                const flagged =
+                    task.flags.now_reason === CLOSED_REASON && landed(task)
+                if (!hit && !flagged) return null
+                return {
+                    ...(hit
+                        ? {
+                              deliverables: task.deliverables.map((x) =>
+                                  x.pr === d.pr && !x.merged_at
+                                      ? { ...x, closed_at: at }
+                                      : x
+                              ),
+                          }
+                        : {}),
+                    ...(flagged
+                        ? { flags: { now: false, now_reason: null } }
+                        : {}),
+                }
+            },
+            { reason: `PR closed without merge: ${d.pr}` }
+        )
+    }
+
     async function resumeReopenedPr(taskId, d, summary, out) {
+        await mutateTask(
+            taskId,
+            (task) =>
+                task.deliverables.some((x) => x.pr === d.pr && x.closed_at)
+                    ? {
+                          deliverables: task.deliverables.map((x) =>
+                              x.pr === d.pr ? { ...x, closed_at: null } : x
+                          ),
+                      }
+                    : null,
+            { reason: `PR reopened: ${d.pr}` }
+        )
         await store.appendEvent(
             taskId,
             { type: "pr_reopened", data: { url: d.pr, repo: d.repo } },
@@ -1743,18 +1841,28 @@ export function createPrWatcher({
             summary.merged.push(d.pr)
             await reportUnverified(taskId, d, unverified, "merged")
         } else if (closed && !(watch && watch.closed_at)) {
-            await flagNow(taskId, CLOSED_REASON)
+            // closed without merge: settled like a merge, nothing for Leo
+            // to do; a reopen undoes it. Only when nothing of the task
+            // landed (no merge, no "no change") is Leo told: it can't close
+            // out on its own then.
+            const task = await markClosed(taskId, d, pr)
             await store.appendEvent(
                 taskId,
                 { type: "pr_closed", data: { url: d.pr, repo: d.repo } },
                 ACTOR
             )
-            await notify(
-                `T-${taskId}: PR closed without merge`,
-                `${d.repo}#${ref.number}`
-            )
+            if (!landed(task) && !openDeliverables(task).length) {
+                await flagNow(taskId, CLOSED_REASON)
+                await notify(
+                    `T-${taskId}: PR closed without merge`,
+                    `${d.repo}#${ref.number}`
+                )
+            }
             summary.closed.push(d.pr)
             await reportUnverified(taskId, d, unverified, "closed")
+        } else if (closed && !d.closed_at) {
+            // closed before deliverables recorded it: settle it now
+            await markClosed(taskId, d, pr)
         } else if (!merged && !closed && watch && watch.closed_at) {
             await resumeReopenedPr(taskId, d, summary, out)
         }
@@ -1855,7 +1963,9 @@ export function createPrWatcher({
                 task.status === REVIEW_STATUS
             ) ||
             !task.deliverables.length ||
-            openDeliverables(task).length
+            openDeliverables(task).length ||
+            // every PR closed without merge: nothing landed, Leo decides
+            !landed(task)
         )
             return
         // fresh discovery pass right before evaluating the close condition
@@ -1960,10 +2070,14 @@ export function createPrWatcher({
         try {
             task = await getTask(taskId)
         } catch (err) {
+            transientStreak.delete(taskId)
             return { ...summary, error: err.message }
         }
-        if (!isWatched(task))
+        // only watched polls in a row count toward a 5xx flag
+        if (!isWatched(task)) {
+            transientStreak.delete(taskId)
             return { ...summary, skipped: `status ${task.status}` }
+        }
         const out = {
             fresh: [],
             reopened: [],
@@ -2041,12 +2155,15 @@ export function createPrWatcher({
             await deliverConflicts(taskId, out.conflicts, summary)
             await checkClose(taskId, summary)
             if (summary.errors.length)
-                await setError(taskId, summary.errors.join("; ").slice(0, 300))
-            else await clearError(taskId)
+                await reportErrors(taskId, summary.errors)
+            else {
+                transientStreak.delete(taskId)
+                await clearError(taskId)
+            }
         } catch (err) {
             log.warn({ err: err.message, taskId }, "PR poll failed")
             summary.error = err.message
-            await setError(taskId, err.message)
+            await reportErrors(taskId, [err.message])
         }
         if (out.feedbackChanged) emit("feedback.updated", taskId)
         emit("pr.updated", taskId)
@@ -2137,6 +2254,52 @@ export function createPrWatcher({
         running = true
         stopping = false
         timer = clock.setTimeout(tick, startDelayMs)
+        if (bus && typeof bus.subscribe === "function")
+            unsubscribeBus = bus.subscribe(onBusEvent)
+    }
+
+    // ---- idle re-check -------------------------------------------------
+
+    function cancelIdleRecheck(id) {
+        const t = idleTimers.get(id)
+        if (t === undefined) return
+        clock.clearTimeout(t)
+        idleTimers.delete(id)
+    }
+
+    /**
+     * An agent state change: going idle (or done) arms a re-check of the
+     * task a minute later; any other state (working, blocked, gone) drops
+     * it. A later idle event restarts the minute.
+     */
+    function onBusEvent(ev) {
+        if (!ev || ev.type !== "agent.updated" || ev.task_id == null) return
+        const id = Number(ev.task_id)
+        cancelIdleRecheck(id)
+        const state = ev.data && ev.data.state
+        if (!running || !AGENT_IDLE_STATES.has(state)) return
+        idleTimers.set(
+            id,
+            clock.setTimeout(() => idleRecheck(id), idleRecheckMs)
+        )
+    }
+
+    /** Poll the task, unless its agent is at work again (or about to be). */
+    async function idleRecheck(id) {
+        idleTimers.delete(id)
+        if (!running) return
+        try {
+            if (
+                workerService &&
+                typeof workerService.agentBusy === "function" &&
+                (await workerService.agentBusy(id))
+            )
+                return
+            if (!running) return
+            await pollTask(id)
+        } catch (err) {
+            log.warn({ err: err.message, task_id: id }, "idle re-check failed")
+        }
     }
 
     /**
@@ -2150,6 +2313,9 @@ export function createPrWatcher({
         stopping = true
         if (timer) clock.clearTimeout(timer)
         timer = null
+        if (unsubscribeBus) unsubscribeBus()
+        unsubscribeBus = null
+        for (const id of [...idleTimers.keys()]) cancelIdleRecheck(id)
         while (pollAllRun || queues.size) {
             await Promise.allSettled(
                 [pollAllRun, ...queues.values()].filter(Boolean)
@@ -2317,6 +2483,7 @@ export function createPrWatcher({
                                             pr: null,
                                             claimed_at: null,
                                             merged_at: null,
+                                            closed_at: null,
                                         })
                                       : d
                               )

@@ -97,6 +97,9 @@ export const DeliverableSchema = z.object({
     pr: z.string().nullable().default(null),
     claimed_at: isoDate.nullable().default(null),
     merged_at: isoDate.nullable().default(null),
+    // its PR was closed without merge: settled like a merge (no longer
+    // blocks Done); cleared when the PR is reopened
+    closed_at: isoDate.nullable().default(null),
 })
 
 /**

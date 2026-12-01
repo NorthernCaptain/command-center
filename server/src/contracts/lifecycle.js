@@ -212,10 +212,17 @@ export function doneBlockers(task) {
     return parts.length ? parts.join(", ") : null
 }
 
-/** Deliverables that block "done" (not merged and not marked no_change). */
+/** A deliverable whose PR was closed without merge (and not reopened). */
+export const prClosed = (d) =>
+    Boolean(d && d.disposition === "pr" && !d.merged_at && d.closed_at)
+
+/**
+ * Deliverables that block "done": not merged, not closed without merge and
+ * not marked no_change.
+ */
 export function openDeliverables(task) {
     return ((task && task.deliverables) || []).filter(
-        (d) => !d.merged_at && d.disposition !== "no_change"
+        (d) => !d.merged_at && !prClosed(d) && d.disposition !== "no_change"
     )
 }
 
@@ -249,7 +256,11 @@ export function currentDeliverable(deliverables, repo, eq = sameName) {
     const of = (deliverables || []).filter((d) => eq(d.repo, repo))
     return (
         of.find((d) => d.disposition === "pending") ||
-        of.filter((d) => d.disposition === "pr" && !d.merged_at).pop() ||
+        of
+            .filter(
+                (d) => d.disposition === "pr" && !d.merged_at && !prClosed(d)
+            )
+            .pop() ||
         null
     )
 }

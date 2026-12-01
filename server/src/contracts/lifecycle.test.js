@@ -20,6 +20,7 @@ import {
     MANUAL_REASON,
     canCreatePr,
     currentDeliverable,
+    prClosed,
     latestDeliverable,
 } from "./lifecycle.js"
 
@@ -175,7 +176,8 @@ describe("openDeliverables", () => {
         const a = { repo: "a", branch: "b", merged_at: null, disposition: "pr" }
         const m = { ...a, merged_at: "x" }
         const n = { ...a, disposition: "no_change" }
-        expect(openDeliverables({ deliverables: [a, m, n] })).toEqual([a])
+        const c = { ...a, closed_at: "y" }
+        expect(openDeliverables({ deliverables: [a, m, n, c] })).toEqual([a])
         expect(openDeliverables({})).toEqual([])
         expect(openDeliverables(null)).toEqual([])
     })
@@ -226,6 +228,13 @@ describe("currentDeliverable", () => {
         const n = { repo: "a", disposition: "no_change" }
         expect(currentDeliverable([o, n], "a")).toBe(o)
         expect(currentDeliverable([m, n], "a")).toBeNull()
+        // a PR closed without merge is done as well
+        const c = { ...o, pr: "5", closed_at: "t" }
+        expect(currentDeliverable([o, c], "a")).toBe(o)
+        expect(currentDeliverable([m, c], "a")).toBeNull()
+        expect(prClosed(c)).toBe(true)
+        expect(prClosed({ ...c, merged_at: "t" })).toBe(false)
+        expect(prClosed(null)).toBe(false)
         expect(currentDeliverable([other], "a")).toBeNull()
         expect(currentDeliverable(undefined, "a")).toBeNull()
         expect(latestDeliverable([m, m2, other], "a")).toBe(m2)

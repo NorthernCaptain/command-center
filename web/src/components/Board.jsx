@@ -10,8 +10,9 @@ import TaskRow from "./TaskRow.jsx"
 import { EmptyState } from "./Skeleton.jsx"
 import { LANE_LABELS, statusLane } from "../lib/constants.js"
 
-// Pill order. "all" is Inbox, Active and PRs in one list (in that order,
-// a small header per lane). "herdr" is every task with a live herdr agent,
+// Pill order. "all" is every open task (all but done and cancelled) in one
+// list: Now, Inbox, Ready, Active, PRs and Waiting, in that order, a small
+// header per lane. "herdr" is every task with a live herdr agent,
 // from any lane (owner only, with workers on). "ready" (shaped, not
 // started: set by hand, or a reopened task) only gets a pill while it has
 // tasks.
@@ -26,7 +27,7 @@ const OTHER_LANES = [
     "done",
 ]
 const HIDDEN_WHEN_EMPTY = new Set(["ready"])
-export const ALL_LANES = ["inbox", "active", "prs"]
+export const ALL_LANES = ["now", "inbox", "ready", "active", "prs", "waiting"]
 // the "herdr" list groups its tasks by lane, in this order
 export const HERDR_LANES = [
     "now",

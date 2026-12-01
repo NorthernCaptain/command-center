@@ -10,6 +10,7 @@
 
 import { SOC2_AREAS } from "../store/artifact.js"
 import { folderName } from "./identity.js"
+import { AGENT_MARKER } from "../contracts/feedback.js"
 
 const KIND_LABELS = {
     review_comment: "review comment",
@@ -195,6 +196,8 @@ export function feedbackPrompt({ task, pr, round, items, branch }) {
         "2. Commit (repo conventions) and push to the PR branch. Never force-push, never push to the default branch.",
         "3. Reply to every comment on GitHub: what changed + the commit SHA, or why not",
         '   (inline comments: in their thread; review bodies / PR comments: a PR comment starting "Re:" + link).',
+        `   End every comment you post on GitHub with the line ${AGENT_MARKER} (hidden there): it marks the`,
+        "   comment as yours, so the watcher does not send it back to you as review feedback.",
         "   Failed checks need no reply when fixed; if you decline one (flaky/unrelated), explain in a PR comment.",
         "4. Once the fixes are pushed and replied to, re-request review from every reviewer whose change",
         "   request still stands (a later comment-only review doesn't lift it), so the PR waits on them again.",

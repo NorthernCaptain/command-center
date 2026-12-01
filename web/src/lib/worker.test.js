@@ -238,7 +238,17 @@ describe("deliverable state (what blocks Done)", () => {
             deliverableState(d("pr", { pr: PR }), {
                 closed_at: "2026-11-08T00:00:00Z",
             })
-        ).toMatchObject({ done: false, label: "PR closed" })
+        ).toMatchObject({
+            done: false,
+            label: "PR closed",
+            reason: expect.stringMatching(/next PR check/),
+        })
+        // recorded on the deliverable: settled like a merge
+        expect(
+            deliverableState(
+                d("pr", { pr: PR, closed_at: "2026-11-08T00:00:00Z" })
+            )
+        ).toEqual({ done: true, label: "PR closed" })
         expect(deliverableState(d("pending"))).toMatchObject({
             done: false,
             label: "no PR yet",

@@ -16,7 +16,7 @@
 
 import { enqueueOnce, errMessage } from "../agent/jobs/util.js"
 import { currentRound, feedbackDedupeKey } from "../contracts/feedback.js"
-import { canCreatePr, canTransition } from "../contracts/lifecycle.js"
+import { canCreatePr, canTransition, prClosed } from "../contracts/lifecycle.js"
 import { WORKER_KINDS } from "../contracts/schemas.js"
 import { AGENT_KINDS, baseKind, kindEnv } from "../contracts/agentKinds.js"
 import { systemClock } from "../util/clock.js"
@@ -126,10 +126,10 @@ export function isTransportError(err) {
 // Tasks that never get agent work again (revive, relaunch).
 const CLOSED_STATUSES = ["done", "cancelled"]
 
-/** A claimed PR not merged yet: the PR watcher keeps polling the task. */
+/** A claimed PR not merged (or closed) yet: the PR watcher keeps polling. */
 function hasOpenPr(task) {
     return (task.deliverables || []).some(
-        (d) => d.disposition === "pr" && d.pr && !d.merged_at
+        (d) => d.disposition === "pr" && d.pr && !d.merged_at && !prClosed(d)
     )
 }
 

@@ -194,7 +194,7 @@ its PR(s) are merged**, the same rule as the Asana task.
 | `pr_open` | PR(s) open, watcher polling comments / CI / merge | PR discovered |
 | `pr_feedback` | new actionable review comments or red CI. The agent is prompted automatically to fix, test, commit, push and reply on GitHub. Returns to `pr_open` when every feedback item is resolved. The "PR feedback" Now flag clears then, in any status, and a `feedback_addressed` event is logged. | PR watcher / agent `cc_feedback` |
 | `review` | non-code deliverable done, waiting for my accept. With a claimed PR: new feedback moves it to `pr_feedback`; the agent working again moves it to `active` (`pr_open` while a claimed PR is open, so the watcher keeps polling), and its next `review` report brings it back | agent `cc_report` |
-| `done` | every deliverable resolved (merged PR or confirmed no-change), or accepted | PR watcher / me |
+| `done` | every deliverable resolved (merged PR, PR closed without merge, or confirmed no-change), or accepted | PR watcher / me |
 | `cancelled` | dropped | me |
 
 - **reminder** tasks: `inbox → waiting(due) → Now → done`.
@@ -204,8 +204,11 @@ its PR(s) are merged**, the same rule as the Asana task.
   raises it again.
 - **todo** tasks (manual, no agent): `ready → active → done`, with optional
   Asana and follow-ups.
-- **PR closed without merge**: notify and show in Now. The status stays
-  `pr_open` with a "closed" badge until I decide (reopen / cancel).
+- **PR closed without merge**: settled like a merge. The deliverable gets
+  `closed_at`, stops blocking Done and the close-out, and nothing asks me
+  about it. Reopening the PR clears `closed_at`. Only when nothing of the
+  task landed (no merged PR, no no-change repo) does it notify and show in
+  Now, and the close-out waits for me (Done / cancel / reopen).
 - The **herdr agent state** (working / blocked / idle / done / gone) is an
   *overlay* on the row, not a status. "Blocked on approval" goes to Now.
 - **Creating the PR** happens only on my click (**Create PR**), sent to the
@@ -338,7 +341,8 @@ artifact's **PR feedback** section:
   | `ci_failure` | commit on the PR **and** the check passing on the new head SHA. No reply needed. | `declined` only (e.g. flaky or unrelated check): a PR conversation comment explaining why | — |
 
   - `no_action` is set **only by the watcher** (approvals, LGTM, bot noise,
-    the agent's own replies, comments outside the PR's scope), never by the
+    the agent's own replies and comments, marked with a hidden
+    `<!-- cc-agent -->` line, comments outside the PR's scope), never by the
     agent. It needs no commit or reply and is **never re-verified**, so it
     can't loop. I can flip a `no_action` item to `open` from the task page
     if the classifier got it wrong.
@@ -386,8 +390,7 @@ Each code task tracks one **deliverable per work repo** in `task.json`:
   agent reports (`cc_add_link(type:"pr")`) or I claim for a repo whose
   deliverables all have their PR (a follow-up opened after the first
   merged, say) is added as a deliverable of its own, on the PR's head
-  branch (an open one in the main repo moves `task.branch` there too). The task then closes only once that PR merges too (a PR closed
-  without merge still blocks Done, as before). Discovery never adds one: it
+  branch (an open one in the main repo moves `task.branch` there too). The task then closes only once that PR merges or is closed too. Discovery never adds one: it
   only fills pending deliverables. No claim is made on a `done` or
   `cancelled` task (`task_closed`) or after a follow-up marked no change
   (`deliverable_no_change`), and a new claim only where the watcher polls
@@ -419,7 +422,7 @@ Each code task tracks one **deliverable per work repo** in `task.json`:
 - **Close condition:** right before evaluating it, the watcher runs a
   fresh discovery and claim pass for **every** deliverable repo. The task
   closes only if every deliverable is `no_change` or has a **claimed,
-  merged** PR. Otherwise it stays `pr_open` with a progress badge ("1 of 2
+  merged or closed** PR, and at least one is merged or `no_change`. Otherwise it stays `pr_open` with a progress badge ("1 of 2
   merged"), and a merged PR alone completes nothing.
 - **Manual deliverables** (`task.manual_deliverables`: `{ id, text,
   created_at, done_at }`) are my checklist for work outside the PRs, such

@@ -140,8 +140,9 @@ events for shared tasks, with internal fields stripped.
   focuses it). `Cmd+K` palette for jump-to-task.
 - Live: rows update over SSE (agent overlay, enrichment, status).
 - Lane pills under Now show one lane at a time. **All** (first pill) is
-  Inbox, Active and PRs in one list, in that order, each under a small
-  lane header. Each row starts with a dot in its lane's color (Inbox
+  every open task (all but done and cancelled) in one list: Now, Inbox,
+  Ready, Active, PRs and Waiting, in that order, each under a small lane
+  header. Each row starts with a dot in its lane's color (Inbox
   blue, Active green, …). The chosen pill is remembered per device.
 - Home command bar (same box, prefix `>` or `Cmd+Enter`): talk to the
   center agent about the whole board ("snooze everything waiting on Ron to

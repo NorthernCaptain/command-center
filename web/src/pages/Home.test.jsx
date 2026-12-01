@@ -82,16 +82,17 @@ function setup(routes = {}, opts) {
 }
 
 describe("Home", () => {
-    it("All: Inbox, Active and PRs in one list under lane headers, remembered", async () => {
+    it("All: every open task in one list under lane headers, remembered", async () => {
         const lanes = {
             ...board.lanes,
             prs: [sampleTask({ id: 6, title: "Upload PR", status: "pr_open" })],
+            ready: [sampleTask({ id: 7, title: "Shaped", status: "ready" })],
         }
         mockFetch({ "GET /api/board": { lanes } })
         const first = renderWithApp(<Home />)
         await screen.findByText("Upload PR")
         const tab = screen.getByRole("tab", { name: /All/ })
-        expect(tab).toHaveTextContent("3")
+        expect(tab).toHaveTextContent("6")
         // not the default: the first lane with tasks is
         expect(tab).toHaveAttribute("aria-selected", "false")
         expect(document.getElementById("lane-all")).toBeNull()
@@ -102,14 +103,25 @@ describe("Home", () => {
             within(all)
                 .getAllByRole("heading", { level: 3 })
                 .map((h) => h.textContent)
-        ).toEqual(["Inbox1", "Active1", "PRs1"])
+        ).toEqual(["Now1", "Inbox1", "Ready1", "Active1", "PRs1", "Waiting1"])
         const rows = [...all.querySelectorAll(".row")]
-        expect(rows.map((r) => r.dataset.taskId)).toEqual(["3", "2", "6"])
+        // done (task 5) is left out; a Now row has the dot of its own lane
+        expect(rows.map((r) => r.dataset.taskId)).toEqual([
+            "1",
+            "3",
+            "7",
+            "2",
+            "6",
+            "4",
+        ])
         expect(rows.map((r) => r.querySelector(".lane-dot").className)).toEqual(
             [
+                "lane-dot lane-dot-waiting",
                 "lane-dot lane-dot-inbox",
+                "lane-dot lane-dot-ready",
                 "lane-dot lane-dot-active",
                 "lane-dot lane-dot-prs",
+                "lane-dot lane-dot-waiting",
             ]
         )
         // Now rows get the dot of their own lane (a waiting reminder)
@@ -131,7 +143,7 @@ describe("Home", () => {
         )
     })
 
-    it("All says so when Inbox, Active and PRs are empty; storage errors are ignored", async () => {
+    it("All says so when no task is open; storage errors are ignored", async () => {
         jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
             throw new Error("blocked")
         })

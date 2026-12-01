@@ -416,7 +416,9 @@ checkCandidate({ task, deliverable, pr, claims, org }) -> { ok:true } | { ok:fal
 ```js
 createPrWatcher({ store, gh, claims, db, workerService, jobRunner, asanaService,
                   settingsRepo, notifier, bus, clock, log, org }) -> {
-  start(), stop(),                         // timer: settings github.poll_minutes (default 15)
+  start(), stop(),                         // timer: settings github.poll_minutes (default 15);
+                                           // plus pollTask 1 min after agent.updated idle/done
+                                           // when the agent is still not at work
   pollTask(taskId) -> summary              // also "Check now"
   pollAll() -> summary
   claim(taskId, url, { manual }) -> { ok, reason?, deliverable? }
@@ -450,7 +452,11 @@ attached; a PR that is already merged is recorded as merged at claim time
    **Classification (deterministic)**: `no_action` when the author is a bot
    (`[bot]` suffix or a known bot list), the comment is a reply from the
    PR author account that starts with `Re:` or replies in a thread (the
-   agent's own replies), the review is APPROVED with an empty/LGTM body,
+   agent's own replies), any comment or review body from the PR author
+   account that carries the hidden `<!-- cc-agent -->` line (agents end
+   everything they post with it: they post from Leo's account, so a report
+   such as farm results would otherwise come back as feedback and hold back
+   the PR's later rounds; from anyone else the line is ignored), the review is APPROVED with an empty/LGTM body,
    or the body is only "LGTM"/":+1:"/"👍"/"thanks". Everything else is
    actionable. **Reviewer bots** listed in config `github.actionableBots`
    (default `["review-bot"]`, the AI reviewer on acme repos) are
@@ -478,15 +484,19 @@ attached; a PR that is already merged is recorded as merged at claim time
    failure leaves it `open`, flags Now "verification failed twice", no
    re-prompt.
 5. **Merge / close**: `mergedAt` → deliverable `merged_at`, Asana comment
-   "Merged: <url>". `closedAt` without merge → `flags.now` "PR closed
-   without merge", notify, keep status. Closing cancels the PR's queued
+   "Merged: <url>". `closedAt` without merge → deliverable `closed_at`: it no longer
+   blocks Done or the close-out. Only when no PR merged, no repo is
+   `no_change` and no deliverable is still open: `flags.now` "PR closed
+   without merge" and a notification. The status stays. Closing cancels the PR's queued
    feedback prompts. **Reopen** (`state` OPEN after a recorded close; GitHub
-   may keep the old `closedAt`, so `state` wins): event `pr_reopened`; the
+   may keep the old `closedAt`, so `state` wins): `closed_at` cleared,
+   event `pr_reopened`; the
    PR's oldest open round (minus items this poll's verification reopened)
    is sent again under `resume-<pr>-<round>-<ms>` (the round keys now point
    at cancelled outbox rows), status `pr_open` → `pr_feedback`, and the
    round is recorded as delivered (`via: "pr_reopened"`) or failed. When every deliverable is
-   `no_change` or merged (after a fresh discovery pass):
+   `no_change`, merged or closed without merge (`closed_at`), at least one
+   merged or `no_change` (after a fresh discovery pass):
    `enqueueCloseOut(jobRunner, taskId)`.
 6. **Merge conflict**: an open PR that GitHub reports `mergeable:
    CONFLICTING` (or `mergeStateStatus: DIRTY`) → `workerService.deliver(
@@ -500,6 +510,9 @@ attached; a PR that is already merged is recorded as merged at claim time
    a merged or closed PR drops it from the outbox.
 7. Record `pr_watch` (state, head_sha, ci_state, last_*_at). Errors per
    task are logged and stored in `flags.error`, never stop the loop.
+   A poll that fails only with GitHub server errors (HTTP 5xx) is
+   flagged only when the poll before it failed the same way; a good poll
+   clears the flag.
 
 Routes (`mountGithub(api, helpers, { prWatcher })`):
 ```

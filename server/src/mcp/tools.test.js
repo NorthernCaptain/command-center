@@ -725,6 +725,7 @@ describe("cc_add_link: branch of a claimed PR", () => {
             pr: "https://github.com/acme/aws-lambda/pull/1",
             claimed_at: "2026-11-07T12:00:00.000Z",
             merged_at: "2026-11-08T12:00:00.000Z",
+            closed_at: null,
         }
         await store.updateTask(id, { deliverables: [merged] }, { actor: "me" })
         const folder = (branch) =>
@@ -784,6 +785,7 @@ describe("cc_add_link: branch of a claimed PR", () => {
             pr: "https://github.com/acme/aws-lambda/pull/1",
             claimed_at: "2026-11-07T12:00:00.000Z",
             merged_at: "2026-11-08T12:00:00.000Z",
+            closed_at: null,
         }
         const t1 = await seedTask({
             status: "cancelled",
@@ -824,6 +826,7 @@ describe("cc_add_link: branch of a claimed PR", () => {
             pr: "https://github.com/acme/aws-lambda/pull/1",
             claimed_at: "2026-11-07T12:00:00.000Z",
             merged_at: "2026-11-08T12:00:00.000Z",
+            closed_at: null,
         }
         await store.updateTask(id, { deliverables: [merged] }, { actor: "me" })
         const r = await tools.cc_add_link({
@@ -892,6 +895,7 @@ describe("cc_add_link: branch of a claimed PR", () => {
             pr: "https://github.com/acme/aws-lambda/pull/1",
             claimed_at: "2026-11-07T12:00:00.000Z",
             merged_at: null,
+            closed_at: null,
         }
         const newer = {
             ...older,

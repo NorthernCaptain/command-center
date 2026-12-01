@@ -7,6 +7,21 @@
 // queues the feedback prompt) and the worker service ("Address feedback"):
 // both must build the same outbox dedupe key and agree on the current round.
 
+/**
+ * Hidden line a task agent ends every PR comment, reply and review body with.
+ * Agents post from Leo's account: without it the PR watcher would take an
+ * agent's own report for Leo's review input (and the open item would hold
+ * back the PR's later rounds). The watcher honors it only from the PR
+ * author's account, so a reviewer cannot hide a comment with it.
+ */
+export const AGENT_MARKER = "<!-- cc-agent -->"
+const AGENT_MARKER_RE = /<!--\s*cc-agent\b[^>]*-->/i
+
+/** Does a comment body carry the agent marker? */
+export function hasAgentMarker(body) {
+    return AGENT_MARKER_RE.test(String(body || ""))
+}
+
 const PR_URL_RE =
     /^https:\/\/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)(?:[/?#].*)?$/
 

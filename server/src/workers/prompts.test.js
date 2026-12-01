@@ -164,6 +164,10 @@ test("feedbackPrompt lists ids, kinds, paths, urls only", () => {
     )
     expect(text).toContain("odd  otherkind  -  -")
     expect(text).toContain("cc_feedback(task_id=123")
+    // the agent marks its own comments, so they do not come back as feedback
+    expect(text).toContain(
+        "End every comment you post on GitHub with the line <!-- cc-agent --> (hidden there)"
+    )
     // after the fixes: reviewers who requested changes are asked again
     expect(text).toContain(
         `gh api graphql -f query='query($u:URI!){resource(url:$u){... on PullRequest{latestOpinionatedReviews(first:50){nodes{state author{login}}}}}}' -f u=https://github.com/acme/aws-lambda/pull/812 --jq '.data.resource.latestOpinionatedReviews.nodes[] | select(.state == "CHANGES_REQUESTED") | .author.login'`

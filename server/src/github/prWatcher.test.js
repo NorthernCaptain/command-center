@@ -27,6 +27,7 @@ import {
     isWatched,
     isTrivialBody,
     mergeReady,
+    transientOnly,
     verifyItem,
 } from "./prWatcher.js"
 
@@ -234,6 +235,53 @@ describe("pure helpers", () => {
                 ctx
             )
         ).toBe(true)
+    })
+
+    test("the agent marker makes the PR author's comment no_action, nobody else's", () => {
+        const ctx = { prAuthor: "leok" }
+        const report = "## Farm results\n\nAll passed.\n\n<!-- cc-agent -->"
+        // the task's agent posts from the PR author's account
+        for (const kind of ["issue_comment", "review", "review_comment"])
+            expect(classify({ kind, author: "LeoK", body: report }, ctx)).toBe(
+                false
+            )
+        expect(
+            classify(
+                {
+                    kind: "issue_comment",
+                    author: "leok",
+                    body: "Done.\n<!--cc-agent T-71-->",
+                },
+                ctx
+            )
+        ).toBe(false)
+        // Leo's own top-level comment (no marker) is still review input
+        expect(
+            classify(
+                {
+                    kind: "issue_comment",
+                    author: "leok",
+                    body: "## Farm results",
+                },
+                ctx
+            )
+        ).toBe(true)
+        // a reviewer's marker is ignored: it cannot hide a comment
+        expect(
+            classify(
+                { kind: "review_comment", author: "ron", body: report },
+                ctx
+            )
+        ).toBe(true)
+        // no PR author known: the marker alone does not decide
+        expect(
+            classify(
+                { kind: "issue_comment", author: "leok", body: report },
+                {}
+            )
+        ).toBe(true)
+        // a failed check stays actionable whatever its text
+        expect(classify({ kind: "ci_failure", body: report }, ctx)).toBe(true)
     })
 
     test("ciItemId stays short for very long check names", () => {
@@ -3059,6 +3107,169 @@ describe("merge, close and close-out", () => {
         expect(watcher.prs(1)[0].closed_at).toBeNull()
     })
 
+    test("closed without merge settles the deliverable; reopen undoes it", async () => {
+        const { gh, watcher, jobRunner } = await claimedSetup()
+        gh.prs[`${REPO}#812`] = fullPr({
+            state: "CLOSED",
+            closedAt: "2026-11-07T11:59:00Z",
+        })
+        await watcher.pollTask(1)
+        let task = await getTask()
+        expect(task.deliverables[0].closed_at).toBe("2026-11-07T11:59:00.000Z")
+        // nothing landed: no close-out, Leo decides
+        expect(jobRunner.enqueue).not.toHaveBeenCalled()
+        gh.prs[`${REPO}#812`] = fullPr()
+        await watcher.pollTask(1)
+        task = await getTask()
+        expect(task.deliverables[0].closed_at).toBeNull()
+        expect(task.flags.now_reason).toBeNull()
+        expect(await eventsOf("pr_reopened")).toHaveLength(1)
+    })
+
+    test("a closed PR next to a merged one is silent and closes out", async () => {
+        const { gh, watcher, notifier, jobRunner } = await setup({
+            status: "pr_open",
+            deliverables: [
+                deliv(REPO, {
+                    disposition: "pr",
+                    pr: PR_URL,
+                    claimed_at: "2026-11-07T11:00:00.000Z",
+                }),
+                deliv(REPO2, {
+                    disposition: "pr",
+                    pr: PR2_URL,
+                    claimed_at: "2026-11-07T11:00:00.000Z",
+                    merged_at: "2026-11-07T11:30:00.000Z",
+                }),
+            ],
+        })
+        gh.prs[`${REPO}#812`] = fullPr({
+            state: "CLOSED",
+            closedAt: "2026-11-07T11:59:00Z",
+        })
+        const s = await watcher.pollTask(1)
+        expect(s.closed).toEqual([PR_URL])
+        expect(s.close_out).toBe(true)
+        const task = await getTask()
+        expect(task.flags.now).toBe(false)
+        expect(task.deliverables[0].closed_at).toBe("2026-11-07T11:59:00.000Z")
+        expect(notifier.notify).not.toHaveBeenCalled()
+        expect(jobRunner.enqueue).toHaveBeenCalledWith(
+            "close_out",
+            {},
+            { task_id: 1 }
+        )
+        expect(await eventsOf("pr_closed")).toHaveLength(1)
+    })
+
+    test("a closed PR while another deliverable is open: silent, no close-out", async () => {
+        const { gh, watcher, notifier, jobRunner } = await setup({
+            status: "pr_open",
+            deliverables: [
+                deliv(REPO, {
+                    disposition: "pr",
+                    pr: PR_URL,
+                    claimed_at: "2026-11-07T11:00:00.000Z",
+                }),
+                deliv(REPO2),
+            ],
+        })
+        gh.prs[`${REPO}#812`] = fullPr({
+            state: "CLOSED",
+            closedAt: "2026-11-07T11:59:00Z",
+        })
+        const s = await watcher.pollTask(1)
+        expect(s.closed).toEqual([PR_URL])
+        expect(s.close_out).toBe(false)
+        const task = await getTask()
+        expect(task.deliverables[0].closed_at).toBe("2026-11-07T11:59:00.000Z")
+        expect(task.flags.now).toBe(false)
+        expect(notifier.notify).not.toHaveBeenCalled()
+        expect(jobRunner.enqueue).not.toHaveBeenCalled()
+    })
+
+    test("a stale closed flag goes once the closure is recorded and a sibling merged", async () => {
+        const { gh, watcher } = await setup({
+            status: "pr_open",
+            deliverables: [
+                deliv(REPO, {
+                    disposition: "pr",
+                    pr: PR_URL,
+                    claimed_at: "2026-11-07T11:00:00.000Z",
+                    closed_at: "2026-11-07T11:59:00.000Z",
+                }),
+                deliv(REPO2, {
+                    disposition: "pr",
+                    pr: PR2_URL,
+                    claimed_at: "2026-11-07T11:00:00.000Z",
+                    merged_at: "2026-11-07T11:30:00.000Z",
+                }),
+            ],
+        })
+        await store.updateTask(
+            1,
+            { flags: { now: true, now_reason: "PR closed without merge" } },
+            { actor: "me" }
+        )
+        gh.prs[`${REPO}#812`] = fullPr({
+            state: "CLOSED",
+            closedAt: "2026-11-07T11:59:00Z",
+        })
+        await watcher.pollTask(1)
+        const task = await getTask()
+        expect(task.flags).toMatchObject({ now: false, now_reason: null })
+        expect(task.deliverables[0].closed_at).toBe("2026-11-07T11:59:00.000Z")
+    })
+
+    test("a PR closed before closed_at existed is settled and its flag dropped", async () => {
+        const { gh, watcher, notifier, jobRunner } = await setup({
+            status: "pr_open",
+            deliverables: [
+                deliv(REPO, {
+                    disposition: "pr",
+                    pr: PR_URL,
+                    claimed_at: "2026-11-07T11:00:00.000Z",
+                }),
+                deliv(REPO2, {
+                    disposition: "pr",
+                    pr: PR2_URL,
+                    claimed_at: "2026-11-07T11:00:00.000Z",
+                    merged_at: "2026-11-07T11:30:00.000Z",
+                }),
+            ],
+        })
+        const closed = { state: "CLOSED", closedAt: "2026-11-07T11:59:00Z" }
+        gh.prs[`${REPO}#812`] = fullPr(closed)
+        await watcher.pollTask(1)
+        // the old state: closure seen by pr_watch, not on the deliverable,
+        // and the old Now flag still up
+        await store.updateTask(
+            1,
+            {
+                deliverables: (await getTask()).deliverables.map((d) => ({
+                    ...d,
+                    closed_at: null,
+                })),
+                flags: { now: true, now_reason: "PR closed without merge" },
+            },
+            { actor: "me" }
+        )
+        jobRunner.enqueue.mockClear()
+        notifier.notify.mockClear()
+        const s = await watcher.pollTask(1)
+        expect(s.closed).toEqual([])
+        expect(s.close_out).toBe(true)
+        const task = await getTask()
+        expect(task.deliverables[0].closed_at).toBe("2026-11-07T11:59:00.000Z")
+        expect(task.flags).toMatchObject({ now: false, now_reason: null })
+        expect(notifier.notify).not.toHaveBeenCalled()
+        expect(jobRunner.enqueue).toHaveBeenCalledWith(
+            "close_out",
+            {},
+            { task_id: 1 }
+        )
+    })
+
     test("claiming an already-closed PR still surfaces the closure once", async () => {
         const { gh, watcher, notifier } = await setup()
         const closed = {
@@ -3929,6 +4140,72 @@ describe("errors, scheduling and pollAll", () => {
         expect((await getTask()).flags.error).toBeNull()
     })
 
+    test("a GitHub 5xx error is flagged only on the second poll in a row", async () => {
+        const { gh, watcher } = await setup()
+        gh.listError = new Error("HTTP 503: 503 Service Unavailable")
+        const s = await watcher.pollTask(1)
+        expect(s.errors).toEqual([
+            "aws-lambda: HTTP 503: 503 Service Unavailable",
+        ])
+        expect((await getTask()).flags.error || null).toBeNull()
+        // a good poll resets the streak
+        gh.listError = null
+        await watcher.pollTask(1)
+        gh.listError = new Error("gh: Server Error (HTTP 502)")
+        await watcher.pollTask(1)
+        expect((await getTask()).flags.error || null).toBeNull()
+        await watcher.pollTask(1)
+        expect((await getTask()).flags.error).toBe(
+            "PR watcher: aws-lambda: gh: Server Error (HTTP 502)"
+        )
+        gh.listError = null
+        await watcher.pollTask(1)
+        expect((await getTask()).flags.error).toBeNull()
+    })
+
+    test("a poll of an unwatched task resets the 5xx streak", async () => {
+        const { gh, watcher } = await setup()
+        gh.listError = new Error("HTTP 503: down")
+        await watcher.pollTask(1)
+        await store.updateTask(
+            1,
+            { status: "active", deliverables: [] },
+            { actor: "me" }
+        )
+        expect((await watcher.pollTask(1)).skipped).toBe("status active")
+        await store.updateTask(
+            1,
+            { status: "ready_for_pr", deliverables: [deliv(REPO)] },
+            { actor: "me" }
+        )
+        await watcher.pollTask(1)
+        expect((await getTask()).flags.error || null).toBeNull()
+    })
+
+    test("a non-5xx error is flagged at once and resets the streak", async () => {
+        const { gh, watcher } = await setup()
+        gh.listError = new Error("HTTP 502: Bad Gateway")
+        await watcher.pollTask(1)
+        gh.listError = new Error("HTTP 401: Bad credentials")
+        await watcher.pollTask(1)
+        expect((await getTask()).flags.error).toBe(
+            "PR watcher: aws-lambda: HTTP 401: Bad credentials"
+        )
+        // the 401 broke the 5xx streak: one 5xx does not replace the flag
+        gh.listError = new Error("HTTP 502: Bad Gateway")
+        await watcher.pollTask(1)
+        expect((await getTask()).flags.error).toBe(
+            "PR watcher: aws-lambda: HTTP 401: Bad credentials"
+        )
+    })
+
+    test("transientOnly", () => {
+        expect(transientOnly([])).toBe(false)
+        expect(transientOnly(["x: HTTP 503: down", "y: (HTTP 500)"])).toBe(true)
+        expect(transientOnly(["x: HTTP 503: down", "y: not found"])).toBe(false)
+        expect(transientOnly(["HTTP 404: Not Found"])).toBe(false)
+    })
+
     test("a failing PR fetch does not stop the task poll", async () => {
         const { watcher } = await claimedSetup()
         const s = await watcher.pollTask(1)
@@ -4204,6 +4481,137 @@ describe("errors, scheduling and pollAll", () => {
         expect(spy).toHaveBeenCalledTimes(2)
         spy.mockRestore()
         watcher.stop()
+    })
+})
+
+describe("idle re-check", () => {
+    // the regular timer stays out of the way: first cycle an hour away
+    const quiet = { startDelayMs: 3600000, pollMinutes: 60 }
+    const agent = (state, task_id = 1) =>
+        bus.emit("agent.updated", { task_id, data: { state } })
+
+    test("polls the task a minute after its agent goes idle", async () => {
+        const agentBusy = jest.fn(async () => false)
+        const { gh, watcher } = await setup({
+            opts: {
+                ...quiet,
+                workerService: { deliver: jest.fn(), agentBusy },
+            },
+        })
+        watcher.start()
+        agent("done")
+        await clock.advance(59999)
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
+        await clock.advance(1)
+        expect(agentBusy).toHaveBeenCalledWith(1)
+        expect(gh.listPrsByHead).toHaveBeenCalledTimes(1)
+        // once per idle transition
+        await clock.advance(5 * 60000)
+        expect(gh.listPrsByHead).toHaveBeenCalledTimes(1)
+        await watcher.stop()
+    })
+
+    test("work within the minute cancels it; a new idle restarts it", async () => {
+        const { gh, watcher } = await setup({ opts: quiet })
+        watcher.start()
+        agent("idle")
+        await clock.advance(30000)
+        agent("working")
+        await clock.advance(60000)
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
+        agent("idle")
+        await clock.advance(40000)
+        agent("idle") // a later idle event restarts the minute
+        await clock.advance(40000)
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
+        await clock.advance(20000)
+        expect(gh.listPrsByHead).toHaveBeenCalledTimes(1)
+        await watcher.stop()
+    })
+
+    test("an agent at work again when the minute ends: no poll", async () => {
+        const agentBusy = jest.fn(async () => true)
+        const { gh, watcher } = await setup({
+            opts: {
+                ...quiet,
+                workerService: { deliver: jest.fn(), agentBusy },
+            },
+        })
+        watcher.start()
+        agent("idle")
+        await clock.advance(60000)
+        expect(agentBusy).toHaveBeenCalledTimes(1)
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
+        await watcher.stop()
+    })
+
+    test("a failing busy check is logged, not thrown", async () => {
+        const log = { warn: jest.fn(), debug() {}, info() {}, error() {} }
+        const { gh, watcher } = await setup({
+            opts: {
+                ...quiet,
+                log,
+                workerService: {
+                    deliver: jest.fn(),
+                    agentBusy: jest.fn(async () => {
+                        throw new Error("herdr down")
+                    }),
+                },
+            },
+        })
+        watcher.start()
+        agent("idle")
+        await clock.advance(60000)
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
+        expect(log.warn).toHaveBeenCalledWith(
+            { err: "herdr down", task_id: 1 },
+            "idle re-check failed"
+        )
+        await watcher.stop()
+    })
+
+    test("ignores other events and states; nothing before start or after stop", async () => {
+        const { gh, watcher } = await setup({
+            opts: { ...quiet, idleRecheckMs: 1000 },
+        })
+        agent("idle") // not started: not subscribed
+        await clock.advance(5000)
+        watcher.start()
+        bus.emit("task.updated", { task_id: 1, data: { state: "idle" } })
+        bus.emit("agent.updated", { task_id: null, data: { state: "idle" } })
+        agent("blocked")
+        agent("gone")
+        await clock.advance(5000)
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
+        // stop drops an armed re-check and the subscription
+        agent("idle")
+        await watcher.stop()
+        await clock.advance(5000)
+        agent("idle")
+        await clock.advance(5000)
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
+    })
+
+    test("a re-check that fires while stopping does not poll", async () => {
+        let release
+        const agentBusy = jest.fn(
+            () => new Promise((r) => (release = () => r(false)))
+        )
+        const { gh, watcher } = await setup({
+            opts: {
+                ...quiet,
+                workerService: { deliver: jest.fn(), agentBusy },
+            },
+        })
+        watcher.start()
+        agent("idle")
+        const fired = clock.advance(60000)
+        await new Promise((r) => setImmediate(r))
+        expect(agentBusy).toHaveBeenCalledTimes(1)
+        await watcher.stop()
+        release()
+        await fired
+        expect(gh.listPrsByHead).not.toHaveBeenCalled()
     })
 })
 

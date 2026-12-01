@@ -3,11 +3,28 @@
  * MIT license.
  */
 
-import { currentRound, feedbackDedupeKey, parsePrUrl } from "./feedback.js"
+import {
+    AGENT_MARKER,
+    currentRound,
+    feedbackDedupeKey,
+    hasAgentMarker,
+    parsePrUrl,
+} from "./feedback.js"
 
 const PR = "https://github.com/acme/aws-lambda/pull/812"
 
 describe("feedback helpers", () => {
+    test("hasAgentMarker", () => {
+        expect(AGENT_MARKER).toBe("<!-- cc-agent -->")
+        expect(hasAgentMarker(`Fixed in abc1234.\n\n${AGENT_MARKER}`)).toBe(
+            true
+        )
+        expect(hasAgentMarker("x <!--CC-AGENT T-71 --> y")).toBe(true)
+        expect(hasAgentMarker("<!-- cc-agentx -->")).toBe(false)
+        expect(hasAgentMarker("cc-agent")).toBe(false)
+        expect(hasAgentMarker(null)).toBe(false)
+    })
+
     test("parsePrUrl", () => {
         expect(parsePrUrl(PR)).toEqual({ repo: "aws-lambda", number: 812 })
         expect(parsePrUrl(PR + "#discussion_r1")).toEqual({

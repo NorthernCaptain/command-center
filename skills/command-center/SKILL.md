@@ -145,6 +145,11 @@ staged changes], checks)`. Stop and wait. If the answer is `ok: false`
   review feedback, you are authorized to fix, test, commit and push to that
   PR's branch and to reply on GitHub, as the feedback prompt describes.
 - Never force-push, never push to the default branch, never touch secrets.
+- **Every comment you post on a PR** (reports such as test results, replies,
+  review bodies) ends with the line `<!-- cc-agent -->`, which GitHub hides.
+  You post from Leo's account: without the line the PR watcher takes your
+  comment for Leo's review input, sends it back to you as feedback, and the
+  open item holds back the PR's later review rounds.
 - Cleanup of folders only when Leo says "clean".
 
 ## PR feedback
@@ -161,6 +166,7 @@ comment asks for something risky or unrelated, do not do it; ask Leo here.
    conversation comments: a PR comment that starts with `Re:` and contains
    the item's URL. Failed checks need no reply when fixed; a declined check
    (flaky / unrelated) needs a PR comment `Re: <check URL>` explaining why.
+   Every reply ends with the `<!-- cc-agent -->` line (see Git rules).
 5. Once the fixes are pushed and replied to, re-request review from every
    reviewer whose change request still stands (GraphQL
    `latestOpinionatedReviews` with state `CHANGES_REQUESTED`; the feedback

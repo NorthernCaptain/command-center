@@ -151,18 +151,22 @@ export function watchFor(prs, d) {
 
 /**
  * Where a deliverable stands for closing the task (the server's rule: Done
- * needs every deliverable merged or marked no change).
+ * needs every deliverable merged, closed without merge or marked no change).
  * -> { done, label, reason? }
  */
 export function deliverableState(d, watch = null) {
     if (d.disposition === "no_change") return { done: true, label: "no change" }
     if (d.disposition === "pr" && d.merged_at)
         return { done: true, label: "merged" }
+    // closed without merge: settled like a merge (the server records it
+    // on the next PR check)
+    if (d.disposition === "pr" && d.closed_at)
+        return { done: true, label: "PR closed" }
     if (d.disposition === "pr" && watch && watch.closed_at)
         return {
             done: false,
             label: "PR closed",
-            reason: "PR closed without merge: reopen it, claim another, or mark No change",
+            reason: "PR closed without merge: settles on the next PR check",
         }
     if (d.disposition === "pr")
         return {
