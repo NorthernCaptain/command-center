@@ -329,7 +329,10 @@ claimed, open PR of ours:
 Then `gh pr merge <n> --merge --delete-branch --match-head-commit <sha>`
 (merge commit, only the head that was checked). The usual merged handling follows
 in the same poll (deliverable merged, close-out). A failed merge logs
-`pr_auto_merge_failed` once per head commit.
+`pr_auto_merge_failed` once per head commit. A PR left alone is logged as
+`auto-merge held` with the reason (not mergeable on GitHub with its merge
+state, feedback not settled with the item ids, or the agent at work), once
+per PR, head and reason.
 
 A minute after a task's agent goes idle (or done), the watcher polls
 that task again, unless the agent is at work again by then (the same busy

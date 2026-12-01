@@ -15,7 +15,11 @@ const DispositionBody = z.object({
     // the deliverable clicked (a repo can have several): its created_at
     created_at: z.string().min(1).max(64).optional(),
 })
-const FeedbackPatchBody = z.object({ status: z.literal("open") })
+// open: reopen a no_action item; no_action: Leo clears an open item
+const FeedbackPatchBody = z.object({
+    status: z.enum(["open", "no_action"]),
+    note: z.string().trim().max(1000).optional(),
+})
 const ManualBody = z.object({ text: z.string().trim().min(1).max(300) })
 const ManualPatchBody = z.object({ done: z.boolean() })
 
@@ -84,8 +88,14 @@ export function mountGithub(api, helpers, { prWatcher }) {
     api.patch("/tasks/:id/feedback/:item", async (req, res) => {
         ownerOnly(req)
         const id = parseTaskId(req.params.id)
-        parse(FeedbackPatchBody, req.body || {}, "feedback patch")
-        res.json(await prWatcher.reopenItem(id, req.params.item))
+        const body = parse(FeedbackPatchBody, req.body || {}, "feedback patch")
+        res.json(
+            body.status === "no_action"
+                ? await prWatcher.dismissItem(id, req.params.item, {
+                      note: body.note || null,
+                  })
+                : await prWatcher.reopenItem(id, req.params.item)
+        )
     })
 }
 

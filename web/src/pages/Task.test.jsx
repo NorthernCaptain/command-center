@@ -2132,6 +2132,31 @@ describe("Task page: worker flow (phase 2)", () => {
         ).toEqual({ status: "open" })
     })
 
+    it("feedback: No action clears an open item", async () => {
+        let n = 0
+        const f = await setupWorker({
+            "PATCH /api/tasks/12/feedback/gh-rc-1": () =>
+                ++n === 1 ? reply(409, { message: "not open" }) : { ok: true },
+        })
+        fireEvent.click(tab("Feedback"))
+        expect(
+            screen.queryByRole("button", {
+                name: "No action for feedback gh-ic-2",
+            })
+        ).toBeNull()
+        const dismiss = screen.getByRole("button", {
+            name: "No action for feedback gh-rc-1",
+        })
+        fireEvent.click(dismiss)
+        expect(await screen.findByText("not open")).toBeInTheDocument()
+        await waitFor(() => expect(dismiss).not.toBeDisabled())
+        fireEvent.click(dismiss)
+        expect(await screen.findByText("Marked no action")).toBeInTheDocument()
+        expect(
+            f.find("PATCH", "/api/tasks/12/feedback/gh-rc-1")[0].body
+        ).toEqual({ status: "no_action" })
+    })
+
     it("refreshes on agent.updated and updates the state at once", async () => {
         const f = await setupWorker()
         f.mockClear()

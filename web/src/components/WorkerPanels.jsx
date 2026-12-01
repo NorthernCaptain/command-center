@@ -531,7 +531,7 @@ export function DeliverablesPanel({
 
 // --- Feedback --------------------------------------------------------------
 
-function FeedbackItem({ item, onReopen, busy }) {
+function FeedbackItem({ item, onReopen, onDismiss, busy }) {
     const resolved = ["fixed", "answered", "declined"].includes(item.status)
     const where = item.path
         ? `${item.path}${item.line ? `:${item.line}` : ""}`
@@ -586,27 +586,44 @@ function FeedbackItem({ item, onReopen, busy }) {
                         Reopen
                     </button>
                 ) : null}
+                {item.status === "open" && onDismiss ? (
+                    <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        aria-label={`No action for feedback ${item.id}`}
+                        title="Nothing to do here (e.g. the agent's own comment): it stops holding the PR back"
+                        disabled={busy}
+                        onClick={() => onDismiss(item)}
+                    >
+                        No action
+                    </button>
+                ) : null}
             </div>
         </li>
     )
 }
 
-/** feedback: folded feedback items; onReopen(item) -> Promise. */
-export function FeedbackPanel({ feedback, onReopen }) {
+/**
+ * feedback: folded feedback items; onReopen(item) -> Promise;
+ * onDismiss(item) -> Promise (Leo only: sets an open item to no action).
+ */
+export function FeedbackPanel({ feedback, onReopen, onDismiss }) {
     const [busy, setBusy] = useState(false)
     const rounds = groupRounds(feedback)
     if (!rounds.length) return <p className="muted">No PR feedback yet.</p>
 
-    async function reopen(item) {
+    async function run(fn, item) {
         setBusy(true)
         try {
-            await onReopen(item)
+            await fn(item)
         } catch {
             // caller toasts
         } finally {
             setBusy(false)
         }
     }
+    const reopen = (item) => run(onReopen, item)
+    const dismiss = onDismiss ? (item) => run(onDismiss, item) : undefined
 
     const st = feedbackState(feedback)
     return (
@@ -636,6 +653,7 @@ export function FeedbackPanel({ feedback, onReopen }) {
                                 item={it}
                                 busy={busy}
                                 onReopen={reopen}
+                                onDismiss={dismiss}
                             />
                         ))}
                     </ul>

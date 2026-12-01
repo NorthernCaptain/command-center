@@ -555,6 +555,17 @@ export default function TaskPage({ id }) {
         }
     }
 
+    async function dismissFeedback(item) {
+        try {
+            await api.dismissFeedback(id, item.id)
+            toast.success("Marked no action")
+            reload()
+        } catch (err) {
+            toast.error(err)
+            throw err
+        }
+    }
+
     async function cancelJob(job) {
         try {
             await api.cancelJob(job.id)
@@ -794,7 +805,11 @@ export default function TaskPage({ id }) {
                 }
             />
         ) : currentTab === "feedback" ? (
-            <FeedbackPanel feedback={data.feedback} onReopen={reopenFeedback} />
+            <FeedbackPanel
+                feedback={data.feedback}
+                onReopen={reopenFeedback}
+                onDismiss={isOwner ? dismissFeedback : undefined}
+            />
         ) : currentTab === "reviews" ? (
             <ReviewsPanel reviews={data.reviews} />
         ) : currentTab === "activity" ? (

@@ -235,6 +235,11 @@ export function createApi({ fetch: fetchImpl, base = "" } = {}) {
             request("PATCH", `${t(id)}/feedback/${enc(itemId)}`, {
                 status: "open",
             }),
+        // Leo: an open item needs no action (it stops holding the PR back)
+        dismissFeedback: (id, itemId) =>
+            request("PATCH", `${t(id)}/feedback/${enc(itemId)}`, {
+                status: "no_action",
+            }),
 
         // --- phase 3 ----------------------------------------------------
         /** URL of the SOC2 evidence export (opened in a new tab). */

@@ -302,6 +302,12 @@ export function extractItems({
     const prAuthor = pr.author && pr.author.login
     const ctx = { prAuthor, actionableBots }
     const out = []
+    // who wrote it: the agent may settle a bot's or its own (Leo's account)
+    // item as no_action (agentMayDismiss)
+    const who = (raw) => ({
+        from_bot: isBot(raw.author, raw.authorType, []),
+        from_pr_author: Boolean(prAuthor && same(raw.author, prAuthor)),
+    })
     const base = (fields) => ({
         pr: prUrl,
         path: null,
@@ -321,6 +327,7 @@ export function extractItems({
                 id: `gh-rc-${c.id}`,
                 kind: raw.kind,
                 author: raw.author || null,
+                ...who(raw),
                 url: c.html_url || prUrl,
                 path: c.path || null,
                 line: Number.isInteger(c.line)
@@ -349,6 +356,7 @@ export function extractItems({
                 id: `gh-rv-${r.id}`,
                 kind: raw.kind,
                 author: raw.author || null,
+                ...who(raw),
                 url: r.url || prUrl,
                 summary: firstLine(body) || `Review: ${r.state}`,
                 actionable: classify(raw, ctx),
@@ -367,6 +375,7 @@ export function extractItems({
                 id: `gh-ic-${c.id}`,
                 kind: raw.kind,
                 author: raw.author || null,
+                ...who(raw),
                 url: c.url || prUrl,
                 summary: firstLine(c.body),
                 actionable: classify(raw, ctx),
@@ -497,6 +506,7 @@ export function createPrWatcher({
     const now = () => clock.now().toISOString()
     const queues = new Map()
     const mergeFailedHead = new Map() // PR url -> head sha of the last failed merge
+    const heldLogged = new Map() // PR url -> "head\nreason" last logged as held
     // PR url -> head sha whose conflict prompt was handed to the outbox (a
     // queued prompt is not reported as a duplicate by deliver)
     const conflictHead = new Map()
@@ -1902,22 +1912,49 @@ export function createPrWatcher({
     }
 
     /**
+     * Log why auto-merge left a PR alone, once per PR, head and reason (a
+     * PR waits many polls for the same reason), so "why didn't it merge?"
+     * has an answer in the log.
+     */
+    function held(taskId, d, head, reason, extra = {}) {
+        const key = `${head}\n${reason}`
+        if (heldLogged.get(d.pr) === key) return
+        heldLogged.set(d.pr, key)
+        log.info(
+            { task_id: taskId, pr: d.pr, head, reason, ...extra },
+            "auto-merge held"
+        )
+    }
+
+    /**
      * Merge a task PR GitHub lets us merge (merge commit, only its current
      * head) unless actionable feedback on it is not settled (open, new in
      * this poll, or resolved but not verified yet) or the task's agent is
      * at work. True when merged.
      */
     async function autoMerge(taskId, d, pr, items) {
-        if (!autoMergeOn() || !mergeReady(pr)) return false
-        const open = items.some(
+        if (!autoMergeOn()) return false
+        const head = (pr && pr.headRefOid) || null
+        if (!mergeReady(pr)) {
+            held(taskId, d, head, "not mergeable on GitHub", {
+                merge_state: (pr && pr.mergeStateStatus) || null,
+                draft: Boolean(pr && pr.isDraft),
+            })
+            return false
+        }
+        const open = items.filter(
             (i) =>
                 i.pr === d.pr &&
                 i.actionable &&
                 !i.verified &&
                 (i.status || "open") !== "no_action"
         )
-        if (open) return false
-        const head = pr.headRefOid || null
+        if (open.length) {
+            held(taskId, d, head, "feedback not settled", {
+                items: open.map((i) => `${i.id}:${i.status || "open"}`),
+            })
+            return false
+        }
         const number = parsePrUrl(d.pr).number
         const merge = () =>
             gh.mergePr(d.repo, number, { method: "merge", headSha: head })
@@ -1927,7 +1964,10 @@ export function createPrWatcher({
             // busy): no prompt or revive can start mid-merge
             if (workerService && workerService.runWhenIdle) {
                 const r = await workerService.runWhenIdle(taskId, merge)
-                if (!r.ran) return false
+                if (!r.ran) {
+                    held(taskId, d, head, "agent at work")
+                    return false
+                }
             } else await merge()
         } catch (err) {
             if (mergeFailedHead.get(d.pr) !== head) {
@@ -1945,6 +1985,7 @@ export function createPrWatcher({
             return false
         }
         mergeFailedHead.delete(d.pr)
+        heldLogged.delete(d.pr)
         await store.appendEvent(
             taskId,
             { type: "pr_auto_merged", data: { url: d.pr, head } },
@@ -2820,6 +2861,48 @@ export function createPrWatcher({
         })
     }
 
+    /**
+     * Leo: an open item needs no action (e.g. the agent's own comment, a
+     * bot's review with no findings). It stops holding back the PR's later
+     * rounds and its auto-merge: the task settles, the next round goes out,
+     * and the task is polled again right away (auto-merge decides there).
+     */
+    async function dismissItem(taskId, itemId, { note = null } = {}) {
+        const id = Number(taskId)
+        const out = await serial(id, async () => {
+            const items = await store.listFeedback(id)
+            const item = items.find((i) => i.id === itemId)
+            if (!item) throw new NotFoundError(`feedback item ${itemId}`)
+            if (item.status !== "open")
+                throw new AppError(
+                    "invalid_state",
+                    `${itemId} is ${item.status}; only open items can be set to no action`,
+                    { status: 409 }
+                )
+            const rec = await store.appendFeedback(
+                id,
+                record(item, {
+                    status: "no_action",
+                    verified: false,
+                    note: note || "Leo: no action needed",
+                }),
+                "me"
+            )
+            await store.appendEvent(
+                id,
+                { type: "feedback_dismissed", data: { item: itemId } },
+                "me"
+            )
+            const summary = { errors: [], delivered_round: null }
+            await settleStatus(id)
+            await maybeDeliver(id, summary)
+            emit("feedback.updated", id)
+            return { item: rec, errors: summary.errors }
+        })
+        pollSoon(id, "dismiss")
+        return out
+    }
+
     /** cc_feedback resolved every item of a round: settle + next round. */
     function roundResolved(taskId) {
         const id = Number(taskId)
@@ -2870,6 +2953,7 @@ export function createPrWatcher({
         setManual,
         removeManual,
         reopenItem,
+        dismissItem,
         roundResolved,
         candidates,
         prs,

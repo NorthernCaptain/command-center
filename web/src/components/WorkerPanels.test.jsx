@@ -538,6 +538,41 @@ describe("FeedbackPanel", () => {
         expect(onReopen.mock.calls[0][0].id).toBe("gh-ic-3")
     })
 
+    it("No action on open items only, and only with onDismiss", async () => {
+        const open = items.filter((i) => i.status === "open")
+        expect(open.length).toBeGreaterThan(0)
+        const { unmount } = render(
+            <FeedbackPanel feedback={items} onReopen={jest.fn()} />
+        )
+        expect(
+            screen.queryByRole("button", { name: /^No action for/ })
+        ).toBeNull()
+        unmount()
+        const onDismiss = jest
+            .fn()
+            .mockRejectedValueOnce(new Error("x"))
+            .mockResolvedValueOnce()
+        render(
+            <FeedbackPanel
+                feedback={items}
+                onReopen={jest.fn()}
+                onDismiss={onDismiss}
+            />
+        )
+        const buttons = screen.getAllByRole("button", {
+            name: /^No action for/,
+        })
+        expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(
+            open.map((i) => `No action for feedback ${i.id}`)
+        )
+        fireEvent.click(buttons[0])
+        await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(buttons[0]).not.toBeDisabled())
+        fireEvent.click(buttons[0])
+        await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(2))
+        expect(onDismiss.mock.calls[0][0].id).toBe(open[0].id)
+    })
+
     it("says when all feedback is addressed, or how much is open", () => {
         const done = [
             { ...items[0], actionable: true },

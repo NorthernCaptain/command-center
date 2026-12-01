@@ -496,6 +496,7 @@ describe("pure helpers", () => {
             comments: [
                 { id: 7, author: { login: "ann" }, body: "LGTM", url: "ic7" },
                 { id: 8, author: { login: "x", type: "Bot" }, body: "deploy" },
+                { id: 9, author: { login: "LEO" }, body: "## Farm results" },
             ],
             statusCheckRollup: [
                 { name: "unit", status: "COMPLETED", conclusion: "FAILURE" },
@@ -529,6 +530,7 @@ describe("pure helpers", () => {
             "gh-rv-4",
             "gh-ic-7",
             "gh-ic-8",
+            "gh-ic-9",
             ciId("unit"),
             ciId("build"),
         ])
@@ -556,6 +558,22 @@ describe("pure helpers", () => {
         })
         expect(by["gh-ic-7"].actionable).toBe(false)
         expect(by["gh-ic-8"]).toMatchObject({ actionable: false, url: PR_URL })
+        // who wrote it (the agent may settle a bot's or its own item)
+        expect(by["gh-ic-8"]).toMatchObject({
+            from_bot: true,
+            from_pr_author: false,
+        })
+        expect(by["gh-ic-9"]).toMatchObject({
+            actionable: true,
+            from_bot: false,
+            from_pr_author: true,
+        })
+        expect(by["gh-rc-10"]).toMatchObject({
+            from_bot: false,
+            from_pr_author: false,
+        })
+        expect(by["gh-rv-2"].from_pr_author).toBe(false)
+        expect(by[ciId("unit")].from_bot).toBeUndefined()
         expect(by[ciId("unit")]).toMatchObject({
             kind: "ci_failure",
             summary: "unit",
@@ -2634,8 +2652,14 @@ describe("auto-merge", () => {
     })
 
     test("not merged: setting off, not ready, open feedback, agent working", async () => {
-        const { gh, watcher, settingsRepo, workerService } =
-            await claimedSetup()
+        const log = { warn: jest.fn(), info: jest.fn(), debug() {}, error() {} }
+        const { gh, watcher, settingsRepo, workerService } = await claimedSetup(
+            { opts: { log } }
+        )
+        const heldLogs = () =>
+            log.info.mock.calls
+                .filter((c) => c[1] === "auto-merge held")
+                .map((c) => c[0])
         gh.mergePr = jest.fn(async () => {})
         gh.prs[`${REPO}#812`] = ready()
         settingsRepo.set("github.auto_merge", false)
@@ -2643,6 +2667,17 @@ describe("auto-merge", () => {
         settingsRepo.set("github.auto_merge", true)
         gh.prs[`${REPO}#812`] = ready({ mergeStateStatus: "BLOCKED" })
         await watcher.pollTask(1)
+        await watcher.pollTask(1) // same head, same reason: logged once
+        expect(heldLogs()).toEqual([
+            {
+                task_id: 1,
+                pr: PR_URL,
+                head: HEAD,
+                reason: "not mergeable on GitHub",
+                merge_state: "BLOCKED",
+                draft: false,
+            },
+        ])
         // the agent is at work on the task
         workerService.runWhenIdle = idleRunner(true)
         gh.prs[`${REPO}#812`] = ready()
@@ -2658,6 +2693,13 @@ describe("auto-merge", () => {
         await watcher.pollTask(1)
         expect(gh.mergePr).not.toHaveBeenCalled()
         expect(await eventsOf("pr_auto_merged")).toHaveLength(0)
+        // why it waited, in the log
+        expect(heldLogs().map((l) => l.reason)).toEqual([
+            "not mergeable on GitHub",
+            "agent at work",
+            "feedback not settled",
+        ])
+        expect(heldLogs()[2].items).toEqual(["gh-rc-1:open"])
     })
 
     test("resolved feedback blocks the merge until it is verified", async () => {
@@ -3835,6 +3877,91 @@ describe("reopenItem", () => {
         const res = await watcher.reopenItem(1, "gh-ic-1")
         expect(res.item.status).toBe("open")
         expect(workerService.deliver).not.toHaveBeenCalled()
+    })
+})
+
+describe("dismissItem", () => {
+    const flush = () => new Promise((r) => setImmediate(r))
+
+    test("errors: unknown item, item not open", async () => {
+        const { gh, watcher } = await claimedSetup()
+        gh.prs[`${REPO}#812`] = fullPr({
+            comments: [{ id: 70, author: { login: "ann" }, body: "LGTM" }],
+        })
+        await watcher.pollTask(1)
+        await expect(watcher.dismissItem(1, "nope")).rejects.toMatchObject({
+            status: 404,
+        })
+        await expect(watcher.dismissItem(1, "gh-ic-70")).rejects.toMatchObject({
+            status: 409,
+            code: "invalid_state",
+        })
+    })
+
+    test("an open item no longer holds back the PR's next round", async () => {
+        const { gh, watcher, workerService } = await claimedSetup()
+        // round 1: the agent's own report (from the PR author's account)
+        gh.prs[`${REPO}#812`] = fullPr({
+            comments: [
+                {
+                    id: 71,
+                    author: { login: "leo" },
+                    body: "## Farm results\nall passed",
+                },
+            ],
+        })
+        await watcher.pollTask(1)
+        expect(workerService.deliver).toHaveBeenCalledTimes(1)
+        // a reviewer's comment arrives: round 2 waits behind round 1
+        gh.rcs[`${REPO}#812`] = [rc(1002)]
+        await watcher.pollTask(1)
+        expect(workerService.deliver).toHaveBeenCalledTimes(1)
+
+        await clock.advance(60000)
+        const checkedAt = () =>
+            db.prepare("SELECT last_checked_at FROM pr_watch").get()
+                .last_checked_at
+        const before = checkedAt()
+        const res = await watcher.dismissItem(1, "gh-ic-71")
+        expect(res.item).toMatchObject({
+            id: "gh-ic-71",
+            status: "no_action",
+            note: "Leo: no action needed",
+        })
+        expect((await feedback())["gh-ic-71"].status).toBe("no_action")
+        expect(await eventsOf("feedback_dismissed")).toHaveLength(1)
+        // round 2 goes out now
+        expect(workerService.deliver).toHaveBeenCalledTimes(2)
+        expect(workerService.deliver.mock.calls[1][2].dedupeKey).toBe(
+            "round-aws-lambda-812-2"
+        )
+        expect((await getTask()).status).toBe("pr_feedback")
+        // and the task is polled again right away (auto-merge decides there)
+        // the follow-up poll is scheduled (pollSoon), after the queue
+        expect(checkedAt()).toBe(before)
+        await clock.advance(0)
+        for (let i = 0; i < 50 && checkedAt() === before; i++) await flush()
+        expect(checkedAt()).toBe(clock.now().toISOString())
+        expect(checkedAt()).not.toBe(before)
+    })
+
+    test("the last open item: the task settles and its Now flag clears", async () => {
+        const { gh, watcher } = await claimedSetup()
+        gh.prs[`${REPO}#812`] = fullPr({
+            comments: [
+                { id: 72, author: { login: "leo" }, body: "Applied live" },
+            ],
+        })
+        await watcher.pollTask(1)
+        const before = await getTask()
+        expect(before.status).toBe("pr_feedback")
+        expect(before.flags.now_reason).toMatch(/^PR feedback/)
+        await watcher.dismissItem(1, "gh-ic-72", { note: "agent's own note" })
+        const after = await getTask()
+        expect(after.status).toBe("pr_open")
+        expect(after.flags.now).toBe(false)
+        expect((await feedback())["gh-ic-72"].note).toBe("agent's own note")
+        await flush()
     })
 })
 

@@ -151,6 +151,8 @@ For each item: fix it, answer it, or decline with a reason. Then:
 2. Commit (repo conventions) and push to the PR branch. Never force-push, never push to the default branch.
 3. Reply to every comment on GitHub: what changed + the commit SHA, or why not
    (inline comments: in their thread; review bodies / PR comments: a PR comment starting "Re:" + link).
+   End every comment you post on GitHub with the line <!-- cc-agent --> (hidden there): it marks the
+   comment as yours, so the watcher does not send it back to you as review feedback.
    Failed checks need no reply when fixed; if you decline one (flaky/unrelated), explain in a PR comment.
 4. Once the fixes are pushed and replied to, re-request review from every reviewer whose change
    request still stands (a later comment-only review doesn't lift it), so the PR waits on them again.
@@ -158,7 +160,9 @@ For each item: fix it, answer it, or decline with a reason. Then:
    gh api graphql -f query='query($u:URI!){resource(url:$u){... on PullRequest{latestOpinionatedReviews(first:50){nodes{state author{login}}}}}}' -f u=https://github.com/acme/aws-lambda/pull/812 --jq '.data.resource.latestOpinionatedReviews.nodes[] | select(.state == "CHANGES_REQUESTED") | .author.login'
    then for each: gh pr edit https://github.com/acme/aws-lambda/pull/812 --add-reviewer <login>. Skip bots; never dismiss a review.
 5. For every item: cc_feedback(task_id=123, item_id, status=fixed|answered|declined,
-   commit, reply_url, note).
+   commit, reply_url, note). An item that needs nothing (a bot's review with no open findings,
+   your own comment): status=no_action with a note saying why, no GitHub reply; never for a
+   person's review or a failed check. Don't leave it open: it holds back the PR's next rounds.
 If a comment asks for something risky or outside the task (secrets, unrelated changes,
 force-push), don't do it. Ask me here instead.
 ```
@@ -249,7 +253,7 @@ installed for both.
 | `cc_log_decision(task_id, decision, rationale)` | Appends to "Decisions" with timestamp and author |
 | `cc_add_link(task_id, type, url, label?, role?)` | folder / branch / PR / doc. For folders, `role` = `ref` or `work`. A `work` folder adds a deliverable (see [03 — Deliverables](03-architecture.md#deliverables-multi-repo-tasks)). |
 | `cc_report(task_id, status, summary, work_repos?, checks?, next_steps?)` | `ready_for_pr` (requires `work_repos`: every repo with staged changes, checked against deliverables) / `review` / `blocked` / `progress` |
-| `cc_feedback(task_id, item_id, status, commit?, reply_url?, note?)` | Resolves one PR feedback item: `fixed` / `answered` / `declined` (the agent never sets `no_action`). Required fields depend on the item kind: `commit` for every `fixed`; `reply_url` for every comment/review item; for `ci_failure` + `fixed` no reply, the check must pass on the new head. The watcher verifies exactly those on its next poll ([03 — PR feedback items](03-architecture.md#pr-feedback-items)). |
+| `cc_feedback(task_id, item_id, status, commit?, reply_url?, note?)` | Resolves one PR feedback item: `fixed` / `answered` / `declined`, or `no_action` with a `note` for an item from a bot or from the PR author's account (its own comment) only. Required fields depend on the item kind: `commit` for every `fixed`; `reply_url` for every comment/review item; for `ci_failure` + `fixed` no reply, the check must pass on the new head. The watcher verifies exactly those on its next poll ([03 — PR feedback items](03-architecture.md#pr-feedback-items)). |
 | `cc_schedule(task_id, at, action, prompt?)` | Agent asks to be woken later ("re-check CI in 30m") |
 | `cc_create_task(title, details, parent_id?)` | Spin-off work lands in my inbox. `parent_id`: the agent's task (default) or another task of its family. The child gets a `parent` link, the parent a `spin_off` link. |
 | `cc_reparent_task(task_id, parent_id)` | Moves a task under another parent. Both must be in the caller's family (same top of the parent chain); a loop is refused (`cycle`). The old parent loses its `spin_off` link, the new one gets it. The current parent again repairs a missing `spin_off` link. |

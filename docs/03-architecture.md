@@ -340,12 +340,16 @@ artifact's **PR feedback** section:
   | `review` (review body, changes requested) / `issue_comment` | commit on the PR + a PR conversation comment referencing the item | PR conversation comment referencing the item | — |
   | `ci_failure` | commit on the PR **and** the check passing on the new head SHA. No reply needed. | `declined` only (e.g. flaky or unrelated check): a PR conversation comment explaining why | — |
 
-  - `no_action` is set **only by the watcher** (approvals, LGTM, bot noise,
-    the agent's own replies and comments, marked with a hidden
-    `<!-- cc-agent -->` line, comments outside the PR's scope), never by the
-    agent. It needs no commit or reply and is **never re-verified**, so it
-    can't loop. I can flip a `no_action` item to `open` from the task page
-    if the classifier got it wrong.
+  - `no_action` is set by the watcher (approvals, LGTM, bot noise, the
+    agent's own replies and comments, marked with a hidden `<!-- cc-agent -->`
+    line, comments outside the PR's scope), by me (**No action** on an open
+    item in the task page), and by the agent only for an item from a bot
+    (e.g. a review with no open findings) or from the PR author's account
+    (its own unmarked comment), with a `note` saying why; never for a
+    person's review or a failed check. An open item that needs nothing would
+    otherwise hold back the PR's later rounds and its auto-merge. It needs no
+    commit or reply and is **never re-verified**, so it can't loop. I can flip
+    a `no_action` item to `open` from the task page if it was wrong.
   - Verification checks only what the table requires for that kind and
     status. A missing requirement reopens the item **once** and flags it in
     Now. A second failure leaves it flagged for me instead of re-prompting

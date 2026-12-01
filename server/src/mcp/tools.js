@@ -53,6 +53,7 @@ import {
 } from "../util/errors.js"
 import { systemClock } from "../util/clock.js"
 import { agentMessagePrompt } from "../workers/prompts.js"
+import { agentMayDismiss } from "../contracts/feedback.js"
 import { nullLogger } from "../util/logger.js"
 
 const TaskIdSchema = z
@@ -61,7 +62,7 @@ const TaskIdSchema = z
 const text = (max) => z.string().trim().min(1).max(max)
 const COMMENT_KINDS = ["review_comment", "review", "issue_comment"]
 const REPORT_STATUSES = ["ready_for_pr", "review", "blocked", "progress"]
-const FEEDBACK_STATUSES = ["fixed", "answered", "declined"]
+const FEEDBACK_STATUSES = ["fixed", "answered", "declined", "no_action"]
 const SCHEDULE_ACTIONS = ["surface", "prompt_agent", "center_job"]
 const BRANCH_RE = /^(?!-)[A-Za-z0-9._/-]{1,200}$/
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/
@@ -226,7 +227,7 @@ export const TOOL_DESCRIPTIONS = {
     cc_report:
         "Report status: ready_for_pr (requires work_repos), review (non-code result), blocked, or progress. The summary is appended to Progress. With review or ready_for_pr, no_change_repos marks deliverables that need no change (so the task can close without a PR there).",
     cc_feedback:
-        "Resolve one PR feedback item: fixed (commit), answered or declined (reply_url for comment/review items). ci_failure: fixed (commit) or declined (reply_url).",
+        "Resolve one PR feedback item: fixed (commit), answered or declined (reply_url for comment/review items). ci_failure: fixed (commit) or declined (reply_url). no_action (note, nothing on GitHub): only for an item from a bot (e.g. a review with no open findings) or your own comment (posted from Leo's account), never for a person's review or a check.",
     cc_schedule:
         "Ask to be woken later: surface (back to Leo's Now), prompt_agent (prompt sent to you), center_job (the center agent answers prompt on the task).",
     cc_create_task:
@@ -1223,9 +1224,20 @@ export function createAgentTools({
                 throw new ValidationError(
                     "a ci_failure can only be fixed or declined"
                 )
+            if (a.status === "no_action") {
+                // a bot's item or the agent's own comment: nothing to fix and
+                // no one to answer; the note says why (Leo can reopen it)
+                if (!agentMayDismiss(item))
+                    throw new ValidationError(
+                        "no_action is only for an item from a bot or your own comment; fix, answer or decline this one",
+                        { author: item.author, kind: item.kind }
+                    )
+                if (!String(a.note || "").trim()) missing.push("note")
+            }
             if (a.status === "fixed" && !a.commit) missing.push("commit")
             const needsReply =
-                COMMENT_KINDS.includes(item.kind) ||
+                (a.status !== "no_action" &&
+                    COMMENT_KINDS.includes(item.kind)) ||
                 (item.kind === "ci_failure" && a.status === "declined")
             if (needsReply && !a.reply_url) missing.push("reply_url")
             if (missing.length)
@@ -1264,6 +1276,17 @@ export function createAgentTools({
         if (a.status === "declined")
             await notify(
                 "Agent declined PR feedback",
+                task,
+                `${taskKey(taskId)} ${a.item_id}: ${oneLine(a.note || "").slice(0, 200)}`
+            )
+        // a comment from Leo's account set aside: the agent's own (it posts
+        // from that account) or Leo's real request, which only he can tell.
+        // No Now flag (that would hold him again), but he hears of it and
+        // can reopen it.
+        const s = outcome.saved
+        if (a.status === "no_action" && s.from_pr_author && !s.from_bot)
+            await notify(
+                "Agent set a comment from your account to no action",
                 task,
                 `${taskKey(taskId)} ${a.item_id}: ${oneLine(a.note || "").slice(0, 200)}`
             )

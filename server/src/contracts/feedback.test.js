@@ -5,6 +5,7 @@
 
 import {
     AGENT_MARKER,
+    agentMayDismiss,
     currentRound,
     feedbackDedupeKey,
     hasAgentMarker,
@@ -14,6 +15,23 @@ import {
 const PR = "https://github.com/acme/aws-lambda/pull/812"
 
 describe("feedback helpers", () => {
+    test("agentMayDismiss: a bot's item or the PR author's, never a check or a person's", () => {
+        const it = (over) => ({ kind: "review", author: "ron", ...over })
+        expect(agentMayDismiss(it({ from_bot: true }))).toBe(true)
+        expect(agentMayDismiss(it({ from_pr_author: true }))).toBe(true)
+        expect(agentMayDismiss(it({ author: "TraceBot[bot]" }))).toBe(true)
+        expect(agentMayDismiss(it())).toBe(false)
+        expect(agentMayDismiss(it({ author: null }))).toBe(false)
+        expect(
+            agentMayDismiss({
+                kind: "ci_failure",
+                author: null,
+                from_bot: true,
+            })
+        ).toBe(false)
+        expect(agentMayDismiss(null)).toBe(false)
+    })
+
     test("hasAgentMarker", () => {
         expect(AGENT_MARKER).toBe("<!-- cc-agent -->")
         expect(hasAgentMarker(`Fixed in abc1234.\n\n${AGENT_MARKER}`)).toBe(

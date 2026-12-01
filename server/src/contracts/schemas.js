@@ -249,6 +249,10 @@ export const FeedbackItemSchema = z.object({
     round: z.number().int().positive(),
     kind: z.enum(["review_comment", "review", "issue_comment", "ci_failure"]),
     author: z.string().nullable().default(null),
+    // who wrote it, as the watcher saw it (agents may settle these as
+    // no_action: contracts/feedback.js agentMayDismiss)
+    from_bot: z.boolean().optional(),
+    from_pr_author: z.boolean().optional(),
     url: z.string().min(1),
     path: z.string().nullable().default(null),
     line: z.number().int().nullable().default(null),

@@ -22,6 +22,9 @@ function makeApp({ viewer = false } = {}) {
         claim: jest.fn(async () => ({ ok: true })),
         setNoChange: jest.fn(async (id, repo) => ({ task: { id, repo } })),
         reopenItem: jest.fn(async (id, item) => ({ item: { id: item } })),
+        dismissItem: jest.fn(async (id, item, opts) => ({
+            item: { id: item, status: "no_action", ...opts },
+        })),
         addManual: jest.fn(async (id, text) => ({ item: { id: "m1", text } })),
         setManual: jest.fn(async (id, item, done) => ({ item, done })),
         removeManual: jest.fn(async (id, item) => ({ removed: item })),
@@ -108,6 +111,35 @@ describe("mountGithub", () => {
             .patch("/api/tasks/3/feedback/gh-ic-1")
             .send({ status: "fixed" })
         expect(bad.status).toBe(400)
+        expect(prWatcher.dismissItem).not.toHaveBeenCalled()
+    })
+
+    test("PATCH feedback/:item to no_action (Leo clears an open item)", async () => {
+        const { app, prWatcher } = makeApp()
+        const res = await request(app)
+            .patch("/api/tasks/T-3/feedback/gh-ic-1")
+            .send({ status: "no_action", note: " agent note " })
+        expect(res.status).toBe(200)
+        expect(res.body.item).toMatchObject({
+            id: "gh-ic-1",
+            note: "agent note",
+        })
+        expect(prWatcher.dismissItem).toHaveBeenCalledWith(3, "gh-ic-1", {
+            note: "agent note",
+        })
+        await request(app)
+            .patch("/api/tasks/3/feedback/gh-ic-2")
+            .send({ status: "no_action" })
+        expect(prWatcher.dismissItem).toHaveBeenLastCalledWith(3, "gh-ic-2", {
+            note: null,
+        })
+        expect(prWatcher.reopenItem).not.toHaveBeenCalled()
+        const viewer = makeApp({ viewer: true })
+        const denied = await request(viewer.app)
+            .patch("/api/tasks/3/feedback/gh-ic-1")
+            .send({ status: "no_action" })
+        expect(denied.status).toBe(403)
+        expect(viewer.prWatcher.dismissItem).not.toHaveBeenCalled()
     })
 
     test("manual deliverables: add, check off, remove", async () => {

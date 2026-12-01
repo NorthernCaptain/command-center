@@ -55,7 +55,7 @@ Worker tools (CC_TASK_ID / CC_URL / CC_TOKEN are read from the environment):
   report <id> <status> <summary...> [--repos a,b] [--no-change a,b] [--checks t] [--next t]
                             status: ready_for_pr | review | blocked | progress
   feedback <id> <item> <status> [--commit sha] [--reply url] [--note t]
-                            resolve a PR feedback item: fixed | answered | declined
+                            resolve a PR feedback item: fixed | answered | declined | no_action
   schedule <id> <when> <action> [prompt...]
                             action: surface | prompt_agent | center_job
   reparent <id> <parent>    move a task of your task's family under another parent

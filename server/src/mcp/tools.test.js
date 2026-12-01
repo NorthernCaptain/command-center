@@ -2100,6 +2100,90 @@ describe("cc_feedback", () => {
         expect(r2.round_resolved).toBe(true)
     })
 
+    test("no_action: only a bot's item or the agent's own comment, with a note", async () => {
+        await store.appendFeedback(
+            id,
+            item({
+                id: "gh-rv-20",
+                kind: "review",
+                author: "review-bot",
+                from_bot: true,
+            })
+        )
+        // recorded before from_bot existed: a [bot] login counts
+        await store.appendFeedback(
+            id,
+            item({ id: "gh-rv-21", kind: "review", author: "tracebot[bot]" })
+        )
+        await store.appendFeedback(
+            id,
+            item({
+                id: "gh-ic-22",
+                kind: "issue_comment",
+                author: "leok",
+                from_pr_author: true,
+            })
+        )
+        await store.appendFeedback(
+            id,
+            item({ id: "gh-rc-23", kind: "review_comment", author: "ron" })
+        )
+        // a person's comment, a check: refused
+        const e = await fb({
+            item_id: "gh-rc-23",
+            status: "no_action",
+            note: "meh",
+        }).catch((x) => x)
+        expect(e).toMatchObject({ code: "validation", status: 400 })
+        expect(e.message).toMatch(/only for an item from a bot or your own/)
+        await expectError(
+            fb({ item_id: "ci-unit-abc1234", status: "no_action", note: "x" }),
+            "validation",
+            400
+        )
+        // the note is required
+        const e2 = await fb({ item_id: "gh-rv-20", status: "no_action" }).catch(
+            (x) => x
+        )
+        expect(e2.message).toBe("review no_action requires note")
+        await expectError(
+            fb({ item_id: "gh-rv-20", status: "no_action", note: "   " }),
+            "validation",
+            400
+        )
+        // no reply, no Now flag, no notification
+        const r = await fb({
+            item_id: "gh-rv-20",
+            status: "no_action",
+            note: "No open findings at this head",
+        })
+        expect(r.item).toMatchObject({
+            status: "no_action",
+            reply_url: null,
+            note: "No open findings at this head",
+        })
+        await fb({ item_id: "gh-rv-21", status: "no_action", note: "same" })
+        expect(deps.notifier.notify).not.toHaveBeenCalled()
+        // a comment from Leo's account: he hears of it (it may be his own request)
+        await fb({ item_id: "gh-ic-22", status: "no_action", note: "mine" })
+        expect((await getTask()).flags.now).toBeFalsy()
+        expect(deps.notifier.notify).toHaveBeenCalledTimes(1)
+        expect(deps.notifier.notify).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: "Agent set a comment from your account to no action",
+                body: expect.stringContaining("gh-ic-22: mine"),
+            })
+        )
+        const latest = await store.listFeedback(id)
+        expect(
+            latest
+                .filter((i) =>
+                    ["gh-rv-20", "gh-rv-21", "gh-ic-22"].includes(i.id)
+                )
+                .map((i) => i.status)
+        ).toEqual(["no_action", "no_action", "no_action"])
+    })
+
     test("no event on a rejected resolution; emit failures are logged", async () => {
         await fb({ item_id: "gh-rc-1", status: "fixed" }).catch(() => {})
         expect(deps.bus.emit).not.toHaveBeenCalled()

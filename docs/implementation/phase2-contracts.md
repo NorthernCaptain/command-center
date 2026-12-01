@@ -338,8 +338,13 @@ Rules (docs 03/04 are the spec):
   `review` → status `review`, Now. `blocked` → Now + notify. `progress` →
   append summary to **Progress**. Summary always appended to **Progress**.
 - `cc_feedback`: item must exist and be `open`; status ∈ fixed | answered |
-  declined; `fixed` needs `commit`; comment/review kinds need `reply_url`;
-  `ci_failure` allows `fixed` (commit) or `declined` (reply_url). Appends
+  declined | no_action; `fixed` needs `commit`; comment/review kinds need
+  `reply_url`; `ci_failure` allows `fixed` (commit) or `declined`
+  (reply_url). `no_action` needs a `note` and no `reply_url`, only for an
+  item `agentMayDismiss` allows (from a bot, or from the PR author's account:
+  `from_bot` / `from_pr_author` recorded by the watcher, or a `[bot]` login),
+  never `ci_failure`; one from the PR author's account notifies Leo (no Now
+  flag). Appends
   the item record (`verified:false`). When every item of the round on that
   item's PR is resolved → `prWatcher.roundResolved(taskId)` (status back to
   `pr_open` once no PR has open items).
@@ -424,6 +429,7 @@ createPrWatcher({ store, gh, claims, db, workerService, jobRunner, asanaService,
   claim(taskId, url, { manual }) -> { ok, reason?, deliverable? }
   setNoChange(taskId, repo)                // Leo only
   reopenItem(taskId, itemId)               // no_action -> open (Leo)
+  dismissItem(taskId, itemId, { note })   // open -> no_action (Leo)
   roundResolved(taskId)                    // from cc_feedback
   candidates(taskId) -> [{ repo, url, reason }]   // unclaimed PRs on the branch
 }
@@ -520,6 +526,7 @@ POST  /api/tasks/:id/prs/poll                       -> summary   ("Check now")
 POST  /api/tasks/:id/prs/claim      { url }         -> claim result (manual)
 POST  /api/tasks/:id/deliverables/:repo  { disposition: "no_change" } -> { task }
 PATCH /api/tasks/:id/feedback/:item { status: "open" }  (only from no_action)
+PATCH /api/tasks/:id/feedback/:item { status: "no_action", note? }  (only from open: settles, sends the next round, polls)
 ```
 `taskExtras`: `{ prs: [pr_watch rows], pr_candidates: candidates(),
 reviews: latest review-orchestrator result per work folder }` (reviews via
@@ -592,7 +599,8 @@ Routes for phase 3 are mounted with `mountPhase3(api, helpers, deps)`.
 - **Deliverables panel**: per repo branch / PR / merged / no_change button,
   unclaimed PR candidates with reason and **Claim**.
 - **Feedback panel**: rounds → items (kind, author, path:line, status,
-  verified, links); `no_action` items have **Reopen**.
+  verified, links); `no_action` items have **Reopen**, open items **No
+  action** (owner only).
 - **Reviews**: latest review-orchestrator result per work folder with a link
   to the dashboard.
 - **Selection popover**: 4th intent **Send to agent** (only with a live

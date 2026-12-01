@@ -22,6 +22,21 @@ export function hasAgentMarker(body) {
     return AGENT_MARKER_RE.test(String(body || ""))
 }
 
+/**
+ * May the task's agent settle this item as no_action (with a note, no
+ * GitHub reply)? Only an item from a bot (e.g. a reviewer bot's "no open
+ * findings" review) or from the PR author's account (the agent's own
+ * comment: it posts from Leo's account). Never a failed check and never a
+ * person's review: those still need a fix or a reply on GitHub.
+ * from_bot / from_pr_author are set when the watcher records the item; an
+ * item recorded before them counts as a bot's by its `[bot]` login.
+ */
+export function agentMayDismiss(item) {
+    if (!item || item.kind === "ci_failure") return false
+    if (item.from_bot || item.from_pr_author) return true
+    return /\[bot\]$/i.test(String(item.author || ""))
+}
+
 const PR_URL_RE =
     /^https:\/\/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)(?:[/?#].*)?$/
 

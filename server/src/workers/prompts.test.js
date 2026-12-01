@@ -164,6 +164,8 @@ test("feedbackPrompt lists ids, kinds, paths, urls only", () => {
     )
     expect(text).toContain("odd  otherkind  -  -")
     expect(text).toContain("cc_feedback(task_id=123")
+    // an item that needs nothing is settled as no_action, not left open
+    expect(text).toContain("status=no_action with a note saying why")
     // the agent marks its own comments, so they do not come back as feedback
     expect(text).toContain(
         "End every comment you post on GitHub with the line <!-- cc-agent --> (hidden there)"

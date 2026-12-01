@@ -181,7 +181,17 @@ comment asks for something risky or unrelated, do not do it; ask Leo here.
 | `review_comment`, `review`, `issue_comment` | `commit` + `reply_url`                         | `reply_url`                  |
 | `ci_failure`                                | `commit` (the check must pass on the new head) | `declined` only, `reply_url` |
 
-You never set `no_action`. Only `open` items can be resolved. The watcher
+`no_action` (a `note` saying why, nothing posted on GitHub) is only for an
+item that needs nothing: one from a bot (e.g. a reviewer bot's "no open
+findings" review, a review confirming your fix) or your own comment (posted
+from Leo's account without the marker line). Never for a failed check or a
+review by anyone else; the tool refuses those. It cannot tell Leo's own
+comments from yours (same account), so that part is on you: a comment of
+Leo's that asks for something is review input, never `no_action`. Leo is
+notified when you set a comment from his account to `no_action`, sees the
+note and can reopen the item.
+Don't leave such an item open for Leo: an open item holds back the PR's
+later rounds and its auto-merge. Only `open` items can be resolved. The watcher
 verifies your claims on its next poll (commit on the PR, reply present,
 check green) and reopens items that fail.
 
