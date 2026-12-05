@@ -50,6 +50,7 @@ export const START_FAILED_REASON = "Agent failed to start"
 export const PROMPT_FAILED_REASON = "Prompt not delivered"
 export const UNCONFIRMED_REASON = "Agent prompt not confirmed"
 export const UNCERTAIN_REASON = "Delivery uncertain"
+export const DUPLICATE_REASON = "Two agents run this task: close one in herdr"
 // Now reason of cc_report(review) (mcp/tools.js)
 export const REVIEW_REASON = "Ready for review"
 export const ACTIONS = [
@@ -205,6 +206,8 @@ export function createWorkerService({
     const limited = new Set() // session ids showing a usage-limit banner
     const reviveFailedAt = new Map() // taskId -> ms of the last failed revive
     const reviving = new Set() // task ids revived by reviveOrphans right now
+    // taskId -> herdr panes of the extra agents running its conversation
+    const duplicates = new Map()
     const background = new Set()
     let started = false
     let unsubscribeBus = null
@@ -417,7 +420,72 @@ export function createWorkerService({
         }
     }
 
-    /** base, else base-2 … base-9 (first name herdr does not know). */
+    /**
+     * The session's agent in herdr: by its name, else the agent in its
+     * pane when that one has no name. A CLI restarted by hand in the pane
+     * (e.g. after a login problem) comes back without its herdr name; it
+     * is still ours and gets the name back (reclaim). An agent under
+     * another name in the pane is not ours: null.
+     * -> info | null (gone) | undefined (herdr unreachable)
+     */
+    async function sessionAgent(session) {
+        const info = await getAgent(session.name)
+        if (info !== null || !session.pane_id) return info
+        const inPane = await getAgent(session.pane_id)
+        if (inPane === undefined) return undefined
+        if (!inPane || inPane.name) return null
+        return reclaim(session.task_id, session.name, inPane)
+    }
+
+    /**
+     * Give an agent that lost its herdr name ours back, so prompts and
+     * look-ups by name reach it again. On failure the info keeps name null
+     * and callers address it by pane (targetOf).
+     */
+    async function reclaim(taskId, name, info) {
+        const pane = info.paneId
+        try {
+            await herdr.agentRename(pane, name)
+        } catch (err) {
+            log.warn(
+                { err: errMessage(err), task: taskId, pane },
+                "herdr agent.rename failed"
+            )
+            return { ...info }
+        }
+        await logEvent(taskId, "agent_renamed", { name, pane_id: pane })
+        return { ...info, name }
+    }
+
+    /** herdr target for the session's agent: its name, else its pane. */
+    const targetOf = (session, info) =>
+        info && info.name !== session.name && session.pane_id
+            ? session.pane_id
+            : session.name
+
+    /**
+     * A live herdr agent running this conversation (any name, any pane),
+     * null when none, undefined when herdr cannot list its agents.
+     */
+    async function runningConversation(sessionId, cliKind) {
+        if (!sessionId) return null
+        let list
+        try {
+            list = await herdr.agentList()
+        } catch (err) {
+            log.warn({ err: errMessage(err) }, "herdr agent.list failed")
+            return undefined
+        }
+        return (
+            (list || []).find(
+                (a) =>
+                    a.sessionId === sessionId &&
+                    a.paneId &&
+                    (!cliKind || a.kind === cliKind)
+            ) || null
+        )
+    }
+
     /** base, else base-2 … base-9 (first name herdr does not know). */
     const freeName = (base) => freeAgentName(base, getAgent)
 
@@ -853,20 +921,44 @@ export function createWorkerService({
         // suffixed name because another agent held the base one) and, when
         // both are known, with the same herdr session id.
         const adoptName = (last && last.name) || base
-        const existing = fresh ? null : await getAgent(adoptName)
+        let existing = fresh ? null : await getAgent(adoptName)
         // a CLI several kinds share (claude: claude / klaude) says nothing
         // about the account: adopt it only with a record naming our kind
         const sharedCli =
             existing &&
             AGENT_KINDS.filter((k) => baseKind(k) === existing.kind).length > 1
-        if (
+        let adopt = Boolean(
             existing &&
             // herdr knows the CLI; the record knows the account
             existing.kind === baseKind(kind) &&
             (last ? last.kind === kind : !sharedCli) &&
             existing.paneId &&
             sameAgent(last, existing)
-        ) {
+        )
+        // The conversation we would resume already runs, under no name or
+        // in another pane (a CLI restarted by hand): adopt that one, never
+        // start a second agent on the same conversation. One running under
+        // another agent's name is left alone, and nothing is started.
+        if (!adopt && !fresh && last && last.kind === kind) {
+            const twin = await runningConversation(
+                last.session_id,
+                baseKind(kind)
+            )
+            if (twin && twin.name && twin.name !== adoptName) {
+                await flagDuplicate(id, adoptName, last.session_id, [
+                    twin.paneId,
+                ])
+                throw conflict(
+                    "agent_running",
+                    `T-${id}'s conversation already runs in herdr pane ${twin.paneId} as "${twin.name}": close that agent, or rename it to ${adoptName}`
+                )
+            }
+            if (twin) {
+                existing = twin.name ? twin : await reclaim(id, adoptName, twin)
+                adopt = true
+            }
+        }
+        if (adopt) {
             const session = await sessions.create({
                 task_id: id,
                 name: adoptName,
@@ -1068,6 +1160,8 @@ export function createWorkerService({
         for (let attempt = 0; attempt < 2; attempt++) {
             const pending = await dropClosedWork(id, await outbox.pending(id))
             if (!pending.length) return { status: "empty" }
+            // two agents run the conversation: nothing goes to either
+            if (duplicates.has(id)) return { status: "queued" }
             let session = await sessions.current(id)
             if (!session) {
                 if (!revive || revived) return { status: "queued" }
@@ -1088,7 +1182,7 @@ export function createWorkerService({
             const since = inflight.get(id)
             if (since !== undefined && clock.now().getTime() - since < settleMs)
                 return { status: "queued" }
-            const info = await getAgent(session.name)
+            const info = await sessionAgent(session)
             if (info === undefined) return { status: "queued" }
             // gone, or the name now belongs to another agent: never send
             // there; end the session (the next attempt revives safely)
@@ -1125,7 +1219,9 @@ export function createWorkerService({
             )
                 return { status: "queued" }
             try {
-                await herdr.agentPrompt(session.name, row.text, { wait: false })
+                await herdr.agentPrompt(targetOf(session, info), row.text, {
+                    wait: false,
+                })
             } catch (err) {
                 // herdr refused the prompt outright (nothing was submitted):
                 // back to pending so a later flush can send it
@@ -1432,6 +1528,102 @@ export function createWorkerService({
         }
     }
 
+    /**
+     * Another agent (another pane) runs a live session's conversation, e.g.
+     * a CLI restarted by hand while the center had revived it elsewhere:
+     * both would work the task at once; or a revive found it running under
+     * another agent's name. Hold the task's prompts, flag Now and notify
+     * Leo once per set of panes.
+     */
+    async function flagDuplicate(id, name, sessionId, panes) {
+        const key = [...panes].sort().join(",")
+        if (duplicates.get(id)?.key === key) return
+        duplicates.set(id, { key, name, sessionId, panes: key.split(",") })
+        await patchFlags(
+            id,
+            { now: true, now_reason: DUPLICATE_REASON },
+            "agent duplicate"
+        )
+        await notify(
+            `T-${id}: two agents run one conversation`,
+            `${name} also runs in herdr pane ${key}: close one of them; prompts wait until then`
+        )
+        await logEvent(id, "agent_duplicate", { name, panes: key.split(",") })
+    }
+
+    /**
+     * Flag every live session whose conversation also runs in another pane
+     * (herdr's list); release tasks that have one agent again, clear
+     * their Now and send what waited. A task flagged by a revive (no live
+     * session) stays held while another agent's name still runs the
+     * conversation in its pane; renamed to ours (or nameless) it is
+     * released, and the revive that follows adopts it.
+     */
+    async function checkDuplicates(list) {
+        const flagged = new Set()
+        const live = await sessions.live()
+        for (const s of live) {
+            if (!s.session_id) continue
+            const panes = (list || [])
+                .filter(
+                    (a) =>
+                        a.sessionId === s.session_id &&
+                        a.paneId &&
+                        a.paneId !== s.pane_id
+                )
+                .map((a) => a.paneId)
+            if (!panes.length) continue
+            flagged.add(s.task_id)
+            try {
+                await flagDuplicate(s.task_id, s.name, s.session_id, panes)
+            } catch (err) {
+                log.warn(
+                    { err: errMessage(err), task: s.task_id },
+                    "duplicate agent flag failed"
+                )
+            }
+        }
+        // a flag left from before a restart (the map is in memory)
+        for (const s of live) {
+            if (flagged.has(s.task_id) || duplicates.has(s.task_id)) continue
+            try {
+                const { task } = await store.getTask(s.task_id)
+                if (task.flags && task.flags.now_reason === DUPLICATE_REASON)
+                    await clearNowIf(s.task_id, DUPLICATE_REASON)
+            } catch (err) {
+                log.warn(
+                    { err: errMessage(err), task: s.task_id },
+                    "stale duplicate flag not cleared"
+                )
+            }
+        }
+        for (const [id, dup] of [...duplicates]) {
+            if (flagged.has(id)) continue
+            const stillRuns = (list || []).some(
+                (a) =>
+                    a.sessionId === dup.sessionId &&
+                    dup.panes.includes(a.paneId) &&
+                    a.name &&
+                    a.name !== dup.name
+            )
+            if (stillRuns && !(await sessions.current(id))) continue
+            duplicates.delete(id)
+            // the refused revive's back-off must not delay the one that
+            // can adopt now
+            reviveFailedAt.delete(id)
+            try {
+                await clearNowIf(id, DUPLICATE_REASON)
+                await logEvent(id, "agent_duplicate_resolved", {})
+                await serial(id, () => flushTask(id, { revive: false }))
+            } catch (err) {
+                log.warn(
+                    { err: errMessage(err), task: id },
+                    "flush after a duplicate agent failed"
+                )
+            }
+        }
+    }
+
     /** Reconcile live sessions with herdr's agent list; flush idle ones. */
     function resync() {
         if (resyncing) return resyncing
@@ -1447,8 +1639,11 @@ export function createWorkerService({
                 (list || []).filter((a) => a.paneId).map((a) => [a.paneId, a])
             )
             for (const s of await sessions.live()) {
-                const a = byPane.get(s.pane_id)
+                let a = byPane.get(s.pane_id)
                 try {
+                    // our pane's agent without a name (restarted by hand):
+                    // it gets the name back
+                    if (a && !a.name) a = await reclaim(s.task_id, s.name, a)
                     // herdr may learn the agent's session id after launch
                     // (or the post-launch agentGet failed): keep it, so a
                     // later revive resumes the conversation.
@@ -1491,6 +1686,7 @@ export function createWorkerService({
                     )
                 }
             }
+            await checkDuplicates(list)
             await reviveOrphans()
         })().finally(() => {
             resyncing = null
@@ -2222,7 +2418,7 @@ export function createWorkerService({
     }
 
     /**
-     * Is the task's agent at work or about to be (auto-merge waits)? Not
+     * Is the task's agent at work or about to be (the idle re-check)? Not
      * on the task chain (the PR watcher has its own queue; waiting on both
      * could deadlock), so it looks at everything that leads to work: a
      * prompt queued or being sent, one sent within the settle window, any
@@ -2241,32 +2437,15 @@ export function createWorkerService({
     }
 
     /**
-     * Run fn on the task chain when the agent is not at work: no start,
-     * revive or prompt of the task begins until fn is done (auto-merge
-     * merges here, so nothing new starts mid-merge). The PR watcher's own
-     * queue may be held around this (lock order: watcher, then this chain;
-     * nothing on this chain waits on the watcher). -> { ran, value }
+     * Run fn on the task chain: no start, revive or prompt of the task
+     * begins until fn is done (auto-merge merges here, so nothing new
+     * starts mid-merge). It does not wait for the agent to go idle: a busy
+     * agent may be working on other PRs of the task for hours. The PR
+     * watcher's own queue may be held around this (lock order: watcher,
+     * then this chain; nothing on this chain waits on the watcher).
      */
-    function runWhenIdle(taskId, fn) {
-        const id = toId(taskId)
-        let gen = 0
-        const run = serial(id, async () => {
-            // anything queued on the task after this (a revive, a prompt):
-            // its work comes first, no merge now
-            if ((opGen.get(id) || 0) !== gen) return { ran: false }
-            if (await busyNow(id)) return { ran: false }
-            // a prompt queued while herdr answered (deliver queues off the
-            // chain, then joins it): busy after all
-            if (
-                (opGen.get(id) || 0) !== gen ||
-                ((await outbox.pending(id)) || []).length
-            )
-                return { ran: false }
-            return { ran: true, value: await fn() }
-        })
-        // the generation right after this operation joined the chain
-        gen = opGen.get(id) || 0
-        return run
+    function runOnChain(taskId, fn) {
+        return serial(toId(taskId), fn)
     }
 
     /** agentBusy without the chain check (on the chain itself). */
@@ -2282,7 +2461,7 @@ export function createWorkerService({
             return true
         const cur = await sessions.current(id)
         if (!cur) return false
-        const info = await getAgent(cur.name)
+        const info = await sessionAgent(cur)
         if (info === undefined) return true
         if (info === null || !sameAgent(cur, info)) return false
         return !["idle", "done"].includes(info.status || "unknown")
@@ -2349,7 +2528,7 @@ export function createWorkerService({
         autoCloseOnDone,
         agentState,
         agentBusy,
-        runWhenIdle,
+        runOnChain,
         queued,
         outboxView,
         setFeedbackDelivery,

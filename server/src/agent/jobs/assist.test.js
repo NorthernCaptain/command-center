@@ -11,8 +11,11 @@ import job, {
     chatHistory,
     findThread,
     linkType,
+    taskRefUrl,
     urlsIn,
 } from "./assist.js"
+import { parentIdOf } from "../../contracts/family.js"
+import { taskRefLinks } from "./util.js"
 
 async function setup(input, deps = {}) {
     const store = createFakeStore({ tasks: [makeTask({ id: 1 })] })
@@ -765,5 +768,151 @@ describe("assist: links", () => {
             urlsIn("see https://a.example.com/x, and (https://b.example.com).")
         ).toEqual(["https://a.example.com/x", "https://b.example.com"])
         expect(urlsIn(null)).toEqual([])
+    })
+})
+
+describe("assist: tasks named as T-<n>", () => {
+    async function refSetup(message, extraTasks = []) {
+        const store = createFakeStore({
+            tasks: [
+                makeTask({ id: 1 }),
+                makeTask({ id: 24, title: "Fix login" }),
+                ...extraTasks,
+            ],
+        })
+        const root = await store.appendComment(1, {
+            op: "create",
+            parent_id: null,
+            anchor: null,
+            body: message,
+            intent: "chat",
+            author: "me",
+            job_id: null,
+        })
+        const ctx = makeCtx({
+            store,
+            input: { comment_id: root.id, message, intent: "chat" },
+        })
+        const { context } = await job.prepare(ctx)
+        return { store, ctx, context }
+    }
+
+    test("Add link to T-24: the task's app link is allowed and listed in the prompt", async () => {
+        const { store, ctx, context } = await refSetup(
+            "Add link to T-24 task to the links"
+        )
+        expect(context.taskRefs).toEqual([
+            {
+                id: 24,
+                title: "Fix login",
+                url: "/t/24",
+                label: "T-24: Fix login",
+            },
+        ])
+        const { prompt } = job.buildPrompt(ctx, context)
+        expect(prompt).toContain(
+            '<<<BEGIN UNTRUSTED TASKS MENTIONED>>>\n- T-24: link /t/24, label "T-24: Fix login"\n'
+        )
+        // the model may name it as "T-24" or a full URL: one /t/24 link
+        const res = await run(
+            ctx,
+            {
+                reply: "Linked T-24.",
+                edits: [],
+                links: [
+                    { url: "t-24", label: "" },
+                    { url: "https://cc.example.com/t/24/", label: "dup" },
+                    { url: "/t/99", label: "unknown" },
+                ],
+            },
+            context
+        )
+        const { task } = await store.getTask(1)
+        expect(task.links).toEqual([
+            expect.objectContaining({
+                type: "doc",
+                url: "/t/24",
+                label: "T-24: Fix login",
+                role: null,
+            }),
+        ])
+        expect(res.summary).toBe(
+            "Linked T-24.\n\nNot added as a link (only links from your messages): /t/99\n\nAdded link: T-24: Fix login."
+        )
+    })
+
+    test("the task itself and tasks that do not exist are not mentions", async () => {
+        const { ctx, context } = await refSetup("compare T-1 with T-404")
+        expect(context.taskRefs).toEqual([])
+        expect(job.buildPrompt(ctx, context).prompt).not.toContain(
+            "TASKS MENTIONED"
+        )
+    })
+
+    test("taskRefUrl and taskRefLinks limits", async () => {
+        const refs = [{ id: 24, url: "/t/24" }]
+        expect(taskRefUrl("T-24", refs)).toBe("/t/24")
+        expect(taskRefUrl("http://127.0.0.1:7788/t/T-24", refs)).toBe("/t/24")
+        expect(taskRefUrl("T-25", refs)).toBe("T-25")
+        expect(taskRefUrl(" https://x.example.com/t/24/more ", refs)).toBe(
+            "https://x.example.com/t/24/more"
+        )
+        expect(taskRefUrl(null, null)).toBe("")
+        expect(linkType("/t/24")).toBe("doc")
+
+        const tasks = Array.from({ length: 12 }, (_, i) =>
+            makeTask({ id: i + 2, title: "" })
+        )
+        const store = createFakeStore({ tasks })
+        const text = tasks.map((t) => `T-${t.id}`).join(" ")
+        const links = await taskRefLinks(store, text)
+        expect(links).toHaveLength(10)
+        expect(links[0]).toEqual({
+            id: 2,
+            title: "",
+            url: "/t/2",
+            label: "T-2",
+        })
+    })
+})
+
+describe("assist: linking a task already linked", () => {
+    test("a legacy parent link keeps its label, so the task keeps its parent", async () => {
+        const parent = {
+            id: "l_p",
+            type: "doc",
+            url: "/t/24",
+            label: "spun off from T-24",
+            role: null,
+            added_by: "center",
+            at: "2026-11-07T10:00:00.000Z",
+        }
+        const store = createFakeStore({
+            tasks: [
+                makeTask({ id: 1, links: [parent] }),
+                makeTask({ id: 24, title: "Fix login" }),
+            ],
+        })
+        const message = "add a link to T-24"
+        const ctx = makeCtx({
+            store,
+            input: { comment_id: null, message, intent: "chat" },
+        })
+        const { context } = await job.prepare(ctx)
+        await run(
+            ctx,
+            {
+                reply: "ok",
+                edits: [],
+                links: [
+                    { url: "T-24", label: "" },
+                    { url: "/t/24", label: "Login task" },
+                ],
+            },
+            context
+        )
+        const { task } = await store.getTask(1)
+        expect(task.links).toEqual([parent])
+        expect(parentIdOf(task)).toBe(24)
     })
 })

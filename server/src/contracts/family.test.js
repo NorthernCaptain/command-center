@@ -8,6 +8,7 @@ import {
     parentLabel,
     spinOffLabel,
     taskIdOfUrl,
+    taskRefsIn,
     taskUrl,
 } from "./family.js"
 
@@ -57,5 +58,16 @@ describe("family helpers", () => {
             "T-32: Merge queue"
         )
         expect(spinOffLabel({ id: 32 })).toBe("T-32")
+    })
+})
+
+describe("taskRefsIn", () => {
+    test("T-24 / t-24 as words, first mention first, no repeats", () => {
+        expect(taskRefsIn("link T-24 and t-7, then T-24 again (T-3).")).toEqual(
+            [24, 7, 3]
+        )
+        // part of another id or a path is not a mention; T-0 is no task
+        expect(taskRefsIn("ABC-T-5 /t/T-6 xT-7 T-0 T-")).toEqual([])
+        expect(taskRefsIn(null)).toEqual([])
     })
 })

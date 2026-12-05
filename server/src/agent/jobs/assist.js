@@ -30,14 +30,20 @@
 // runs code. The reply always says what happened.
 // "chat" / "change" may add task links (the Links tab, and the artifact's
 // Links section rendered from them), but only URLs Leo wrote himself (this
-// message or his earlier comments). The sections filled at display time
+// message or his earlier comments), and the app links ("/t/24") of other
+// tasks he names there as "T-24" / "t-24" (taskRefLinks: only tasks that
+// exist; the prompt lists each with its link and label). The model may
+// answer with "T-24" or a full ".../t/24" URL: both become "/t/24", the
+// same app path the family links use, which opens on whichever host
+// (local or tailnet) Leo is on. The sections filled at display time
 // (Links, PR feedback) are never edited as text.
 
 import { z } from "zod"
+import { taskIdOfUrl } from "../../contracts/family.js"
 import { applySectionEdits } from "../artifactEdits.js"
 import { artifactBlock, systemPrompt, taskLine, untrusted } from "../prompts.js"
 import { ASSIST_TOOLS, mcpToolNames } from "../providers/toolPolicy.js"
-import { errMessage, newLinkId } from "./util.js"
+import { errMessage, newLinkId, taskRefLinks } from "./util.js"
 
 const INTENTS = ["ask", "change", "chat"]
 // the worker service's "send" limit is 20000 characters, prefix included
@@ -149,6 +155,8 @@ export function urlsIn(text) {
 /** Link type for a URL (Links tab grouping). */
 export function linkType(url) {
     const u = String(url)
+    // another task's page, like the family links (contracts/family.js)
+    if (taskIdOfUrl(u) !== null) return "doc"
     if (/^https?:\/\/[^/]*slack\.com\//i.test(u)) return "slack"
     if (/^https?:\/\/app\.asana\.com\//i.test(u)) return "asana"
     if (/^https?:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/i.test(u)) return "pr"
@@ -163,25 +171,50 @@ export function linkType(url) {
     return "other"
 }
 
-/** URLs Leo wrote: his message and his own comments on the task. */
-function leoUrls(message, threads) {
+/** Texts Leo wrote: his message and his own comments on the task. */
+function leoTexts(message, threads) {
     const own = (threads || [])
         .flatMap((t) => [t, ...(t.replies || [])])
         .filter((c) => c.author === "me")
         .map((c) => c.body)
-    return new Set([message, ...own].flatMap(urlsIn))
+    return [message, ...own].map((s) => String(s ?? ""))
 }
 
-/** Add task links -> note lines. Only URLs in `allowed`; dedup by URL. */
-async function addLinks(ctx, raw, allowed) {
+/** URLs Leo wrote: his message and his own comments on the task. */
+function leoUrls(message, threads) {
+    return new Set(leoTexts(message, threads).flatMap(urlsIn))
+}
+
+const REF_URL_RE = /^(?:T-|(?:https?:\/\/[^/\s]+)?\/t\/(?:T-)?)(\d{1,9})\/?$/i
+
+/**
+ * The link the model means when it names a task Leo mentioned: "T-24",
+ * "/t/24" or "https://<host>/t/24" -> "/t/24". Any other url as it is.
+ */
+export function taskRefUrl(url, refs) {
+    const u = String(url || "").trim()
+    const m = REF_URL_RE.exec(u)
+    const ref = m && (refs || []).find((r) => r.id === Number(m[1]))
+    return ref ? ref.url : u
+}
+
+/**
+ * Add task links -> note lines. Only URLs in `allowed`; dedup by URL.
+ * refs: tasks Leo mentioned (taskRefLinks), for their links and labels.
+ */
+async function addLinks(ctx, raw, allowed, refs = []) {
     const wanted = []
     const refused = []
     for (const l of raw.slice(0, MAX_LINKS)) {
-        const url = String(l.url || "").trim()
+        const url = taskRefUrl(l.url, refs)
         if (!url) continue
+        const ref = refs.find((r) => r.url === url)
         if (!allowed.has(url)) refused.push(url)
         else if (!wanted.some((w) => w.url === url))
-            wanted.push({ url, label: String(l.label || "").trim() })
+            wanted.push({
+                url,
+                label: String(l.label || (ref && ref.label) || "").trim(),
+            })
     }
     const notes = refused.length
         ? [
@@ -198,7 +231,10 @@ async function addLinks(ctx, raw, allowed) {
             const label = w.label.slice(0, 200) || null
             const i = links.findIndex((l) => l.url === w.url)
             if (i !== -1) {
-                if (label && label !== links[i].label)
+                // a task link keeps its label: a legacy parent link is
+                // known by it ("spun off from T-3", contracts/family.js)
+                const keep = links[i].role || taskIdOfUrl(w.url) !== null
+                if (label && !keep && label !== links[i].label)
                     links[i] = { ...links[i], label }
                 continue
             }
@@ -315,6 +351,14 @@ export default {
                 ctx.log.warn({ err }, "assist: could not mark comment working")
             }
         }
+        // tasks Leo names as "T-24": their links count as links he wrote
+        const taskRefs = await taskRefLinks(
+            ctx.store,
+            leoTexts(ctx.input.message, threads).join("\n"),
+            ctx.task_id
+        )
+        const allowedUrls = leoUrls(ctx.input.message, threads)
+        for (const r of taskRefs) allowedUrls.add(r.url)
         return {
             context: {
                 task,
@@ -322,7 +366,8 @@ export default {
                 thread,
                 rootId,
                 history,
-                allowedUrls: leoUrls(ctx.input.message, threads),
+                taskRefs,
+                allowedUrls,
                 anchor: ctx.input.anchor || (thread && thread.anchor) || null,
             },
         }
@@ -352,6 +397,14 @@ export default {
         if (context.thread) {
             parts.push(
                 `Comment thread so far:\n${untrusted("THREAD", threadText(context.thread))}`
+            )
+        }
+        if (context.taskRefs && context.taskRefs.length) {
+            const lines = context.taskRefs
+                .map((r) => `- T-${r.id}: link ${r.url}, label "${r.label}"`)
+                .join("\n")
+            parts.push(
+                `Tasks Leo mentions (other command-center tasks):\n${untrusted("TASKS MENTIONED", lines)}`
             )
         }
         parts.push(
@@ -393,7 +446,8 @@ export default {
                 ? await addLinks(
                       ctx,
                       output.links,
-                      context.allowedUrls || new Set()
+                      context.allowedUrls || new Set(),
+                      context.taskRefs || []
                   )
                 : []
         // once per job: a retried apply must not rename twice

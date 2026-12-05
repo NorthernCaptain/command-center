@@ -52,3 +52,16 @@ export function spinOffLabel(child) {
     const key = taskKey(child.id)
     return title ? `${key}: ${title.slice(0, 200)}` : key
 }
+
+// "T-24" / "t-24" as a word of its own (not part of "ABC-T-24" or a path)
+const TASK_REF_RE = /(?<![\w/-])T-(\d{1,9})\b/gi
+
+/** Task ids named as "T-24" / "t-24" in a text, first mention first. */
+export function taskRefsIn(text) {
+    const ids = []
+    for (const m of String(text || "").matchAll(TASK_REF_RE)) {
+        const id = Number(m[1])
+        if (id > 0 && !ids.includes(id)) ids.push(id)
+    }
+    return ids
+}

@@ -1053,3 +1053,115 @@ describe("enrich", () => {
         expect(guardedFields(rem, null, out).patch.kind).toBeUndefined()
     })
 })
+
+describe("enrich: tasks named as T-<n>", () => {
+    function refSetup(text, links = []) {
+        const store = createFakeStore({
+            tasks: [
+                makeTask({
+                    id: 1,
+                    source: { type: "manual", url: null, text },
+                    links,
+                }),
+                makeTask({ id: 24, title: "Fix login" }),
+                makeTask({ id: 7, title: "Old one" }),
+            ],
+        })
+        const deps = { repoTable: { list: async () => REPOS } }
+        return { store, ctx: makeCtx({ store, deps }) }
+    }
+
+    test("existing tasks are listed in the prompt and linked; self and unknown ids are not", async () => {
+        const { store, ctx } = refSetup(
+            "follow up on T-24 and t-7, like T-1 and T-99"
+        )
+        const { context } = await job.prepare(ctx)
+        expect(context.taskRefs.map((r) => r.url)).toEqual(["/t/24", "/t/7"])
+        const { prompt } = job.buildPrompt(ctx, context)
+        expect(prompt).toMatch(
+            /Tasks mentioned[^\n]*\n<<<BEGIN UNTRUSTED TASKS MENTIONED>>>\n- T-24: Fix login\n- T-7: Old one\n/
+        )
+        const res = await job.apply(ctx, OUTPUT, context)
+        const { task } = await store.getTask(1)
+        expect(task.links).toEqual([
+            expect.objectContaining({
+                type: "doc",
+                url: "/t/24",
+                label: "T-24: Fix login",
+                role: null,
+                added_by: "center",
+            }),
+            expect.objectContaining({ url: "/t/7", label: "T-7: Old one" }),
+        ])
+        expect(res.summary).toMatch(/\(linked T-24, T-7; dropped/)
+    })
+
+    test("a task already linked is not added again; no mention, no links", async () => {
+        const link = {
+            id: "l_1",
+            type: "doc",
+            url: "/t/24",
+            label: "mine",
+            role: null,
+            added_by: "me",
+            at: "2026-11-07T10:00:00.000Z",
+        }
+        const a = refSetup("see T-24", [link])
+        const { context } = await job.prepare(a.ctx)
+        const res = await job.apply(a.ctx, OUTPUT, context)
+        expect((await a.store.getTask(1)).task.links).toEqual([link])
+        expect(res.summary).not.toMatch(/linked/)
+
+        const b = refSetup("nothing here")
+        const { context: c2 } = await job.prepare(b.ctx)
+        expect(c2.taskRefs).toEqual([])
+        expect(job.buildPrompt(b.ctx, c2).prompt).not.toMatch(/Tasks mentioned/)
+    })
+})
+
+describe("enrich: mentions are linked on the first enrich only", () => {
+    function store24(events) {
+        const store = createFakeStore({
+            tasks: [
+                makeTask({
+                    id: 1,
+                    source: { type: "manual", url: null, text: "see T-24" },
+                }),
+                makeTask({ id: 24, title: "Fix login" }),
+            ],
+        })
+        store.state.get(1).events.push(...events)
+        return store
+    }
+
+    test("a re-enrich does not bring back a link Leo removed", async () => {
+        const store = store24([
+            {
+                type: "updated",
+                actor: "center",
+                at: "2026-11-07T10:01:00.000Z",
+                data: { changed: ["links"], reason: "enrich" },
+            },
+        ])
+        const ctx = makeCtx({ store, deps: {} })
+        const { context } = await job.prepare(ctx)
+        expect(context.taskRefs).toEqual([])
+        await job.apply(ctx, OUTPUT, context)
+        expect((await store.getTask(1)).task.links).toEqual([])
+    })
+
+    test("other events do not count; unreadable events link nothing", async () => {
+        const store = store24([
+            { type: "created", data: {} },
+            { type: "updated", data: { reason: "assist link" } },
+            null,
+        ])
+        const ctx = makeCtx({ store, deps: {} })
+        expect((await job.prepare(ctx)).context.taskRefs).toHaveLength(1)
+
+        store.listEvents = async () => {
+            throw new Error("disk")
+        }
+        expect((await job.prepare(ctx)).context.taskRefs).toEqual([])
+    })
+})

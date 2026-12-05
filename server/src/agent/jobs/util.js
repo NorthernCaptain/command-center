@@ -6,6 +6,7 @@
 // Small helpers shared by job modules.
 
 import crypto from "node:crypto"
+import { spinOffLabel, taskRefsIn, taskUrl } from "../../contracts/family.js"
 
 /** Valid ISO date string (normalized to UTC ISO) or null. */
 export function isoOrNull(value, { clock, future = false } = {}) {
@@ -96,4 +97,33 @@ export function enqueueOnce(runner, type, taskId, input = {}) {
         job: runner.enqueue(type, input, { task_id: taskId }),
         existing: false,
     }
+}
+
+// task mentions resolved per message
+const MAX_TASK_REFS = 10
+
+/**
+ * Other tasks named as "T-24" / "t-24" in Leo's text, as
+ * { id, title, url: "/t/24", label: "T-24: <title>" }. Tasks that do not
+ * exist and the task itself (selfId) are left out.
+ */
+export async function taskRefLinks(store, text, selfId = null) {
+    const out = []
+    for (const id of taskRefsIn(text)) {
+        if (out.length >= MAX_TASK_REFS) break
+        if (selfId !== null && Number(selfId) === id) continue
+        const task = await store.getTask(id).then(
+            (r) => r && r.task,
+            () => null
+        )
+        if (!task) continue
+        const title = String(task.title || "").trim()
+        out.push({
+            id,
+            title,
+            url: taskUrl(id),
+            label: spinOffLabel({ id, title }),
+        })
+    }
+    return out
 }

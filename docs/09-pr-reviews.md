@@ -320,24 +320,29 @@ claimed, open PR of ours:
   check is still a `ci_failure` feedback item (next point), so the agent
   must fix it or decline / answer it first;
 - every actionable feedback item on that PR is settled (verified after
-  its fix or answer; checked after this poll's verification), and the
-  task's agent is not at work: nothing queued, being sent or just sent,
-  no start / revive in progress, herdr's live state idle (unknown counts
-  as busy). The check and the merge run together on the task's worker
-  chain, so no prompt or revive starts mid-merge.
+  its fix or answer; checked after this poll's verification). An
+  **APPROVE** review never holds the merge, even with text (a
+  non-blocking note): its item still goes to the agent, which may answer
+  it later. A busy agent does not hold it either: an agent with several
+  PRs can be at work for hours, and the merge is pinned to the checked
+  head commit, so a push meanwhile makes GitHub refuse it (retried on the
+  next poll). The merge runs on the task's worker chain, so no prompt or
+  revive starts mid-merge.
 
 Then `gh pr merge <n> --merge --delete-branch --match-head-commit <sha>`
 (merge commit, only the head that was checked). The usual merged handling follows
 in the same poll (deliverable merged, close-out). A failed merge logs
 `pr_auto_merge_failed` once per head commit. A PR left alone is logged as
 `auto-merge held` with the reason (not mergeable on GitHub with its merge
-state, feedback not settled with the item ids, or the agent at work), once
-per PR, head and reason.
+state, or feedback not settled with the item ids), once per PR, head,
+reason and details: new blocking items or another merge state log again.
 
 A minute after a task's agent goes idle (or done), the watcher polls
-that task again, unless the agent is at work again by then (the same busy
-check). So a PR held back only by its busy agent merges, and the agent's
-feedback answers are verified, without waiting for the next timer round.
+that task again, unless the agent is at work again by then (a prompt
+queued, being sent or just sent, a start or revive in progress, or
+herdr's live state not idle / done; unknown counts as busy). So the
+agent's feedback answers are verified, and its PR merges, without
+waiting for the next timer round.
 This is every idle transition of every task, an extra `pollTask` each (it
 skips a task that is not watched). Any other agent state within the minute
 drops the re-check; a later idle event restarts the minute.

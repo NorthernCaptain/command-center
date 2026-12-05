@@ -204,6 +204,30 @@ by the same kind. If the kind was switched since (e.g. out of Claude
 credits → Codex), or there is no session id, start fresh with the artifact,
 the folder names and the feedback history as context.
 
+### Agents restarted by hand
+
+When I exit a worker's CLI in herdr and start it again in the same pane
+(say after a login problem), herdr lists it **without its name**. The
+center finds agents by name, so it would see no agent, mark it gone and
+revive it in a new workspace: two agents working one task's conversation.
+Three guards prevent that:
+
+- **Our pane decides.** When the name finds nothing, the agent in the
+  session's pane is ours if it has no name. It gets the name back
+  (`agent.rename`, event `agent_renamed`), and prompts reach it as before.
+  If the rename fails, prompts go to the pane id. An agent under another
+  name in the pane is not ours. Resync renames these agents too.
+- **One agent per conversation.** Before a revive resumes a conversation,
+  the center looks in herdr's list for an agent already running it, under
+  any name and in any pane. An unnamed one is adopted and renamed. One
+  under another agent's name is left alone: nothing starts, and the task
+  is flagged as below.
+- **Two agents are flagged.** When resync finds a task's conversation in
+  a second pane, the task gets Now ("Two agents run this task: close one
+  in herdr") and one notification (event `agent_duplicate`). Its prompts
+  wait. Once only one agent is left, the next resync logs
+  `agent_duplicate_resolved` and sends what waited.
+
 ## Worker kind: Claude, Klaude or Codex
 
 Default worker is **Claude**. I can switch to **Codex** at any time, for

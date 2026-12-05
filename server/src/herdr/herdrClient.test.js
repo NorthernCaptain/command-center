@@ -323,7 +323,7 @@ test("workspaceCreate sends params and extracts ids defensively", async () => {
     })
 })
 
-test("workspaceClose / reportMetadata / agentFocus params", async () => {
+test("workspaceClose / reportMetadata / agentFocus / agentRename params", async () => {
     const { c, srv } = client(() => ({ result: { type: "ok" } }))
     await c.workspaceClose("wE")
     await c.reportMetadata("wE", {
@@ -335,6 +335,7 @@ test("workspaceClose / reportMetadata / agentFocus params", async () => {
     await c.reportMetadata("wE", {}, { ttlMs: 60000 })
     await c.reportMetadata("wE")
     await c.agentFocus("t1-x")
+    await c.agentRename("wE:p1", "t1-x")
     const r = srv.requests()
     expect(r[0]).toMatchObject({
         method: "workspace.close",
@@ -355,6 +356,10 @@ test("workspaceClose / reportMetadata / agentFocus params", async () => {
     expect(r[4]).toMatchObject({
         method: "agent.focus",
         params: { target: "t1-x" },
+    })
+    expect(r[5]).toMatchObject({
+        method: "agent.rename",
+        params: { target: "wE:p1", name: "t1-x" },
     })
 })
 

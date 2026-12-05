@@ -1912,12 +1912,13 @@ export function createPrWatcher({
     }
 
     /**
-     * Log why auto-merge left a PR alone, once per PR, head and reason (a
-     * PR waits many polls for the same reason), so "why didn't it merge?"
+     * Log why auto-merge left a PR alone, once per PR, head, reason and
+     * details (a PR waits many polls for the same reason; new blocking
+     * items or another merge state log again), so "why didn't it merge?"
      * has an answer in the log.
      */
     function held(taskId, d, head, reason, extra = {}) {
-        const key = `${head}\n${reason}`
+        const key = `${head}\n${reason}\n${JSON.stringify(extra)}`
         if (heldLogged.get(d.pr) === key) return
         heldLogged.set(d.pr, key)
         log.info(
@@ -1929,8 +1930,11 @@ export function createPrWatcher({
     /**
      * Merge a task PR GitHub lets us merge (merge commit, only its current
      * head) unless actionable feedback on it is not settled (open, new in
-     * this poll, or resolved but not verified yet) or the task's agent is
-     * at work. True when merged.
+     * this poll, or resolved but not verified yet). An APPROVE review never
+     * holds it, even with text (a non-blocking note): the agent still gets
+     * it as feedback. A busy agent does not hold it either (it may work on
+     * other PRs of the task for hours): the merge is pinned to the checked
+     * head, so a push meanwhile makes GitHub refuse it. True when merged.
      */
     async function autoMerge(taskId, d, pr, items) {
         if (!autoMergeOn()) return false
@@ -1942,9 +1946,16 @@ export function createPrWatcher({
             })
             return false
         }
+        // APPROVE reviews by item id (state from this poll's reviews)
+        const approved = new Set(
+            ((pr && pr.reviews) || [])
+                .filter((r) => r && r.state === "APPROVED")
+                .map((r) => `gh-rv-${r.id}`)
+        )
         const open = items.filter(
             (i) =>
                 i.pr === d.pr &&
+                !approved.has(i.id) &&
                 i.actionable &&
                 !i.verified &&
                 (i.status || "open") !== "no_action"
@@ -1959,16 +1970,11 @@ export function createPrWatcher({
         const merge = () =>
             gh.mergePr(d.repo, number, { method: "merge", headSha: head })
         try {
-            // on the task's worker chain, only while the agent is not at
-            // work (nothing queued, sent, starting or working; unknown is
-            // busy): no prompt or revive can start mid-merge
-            if (workerService && workerService.runWhenIdle) {
-                const r = await workerService.runWhenIdle(taskId, merge)
-                if (!r.ran) {
-                    held(taskId, d, head, "agent at work")
-                    return false
-                }
-            } else await merge()
+            // on the task's worker chain: no prompt or revive starts
+            // mid-merge (the agent may be at work)
+            if (workerService && workerService.runOnChain)
+                await workerService.runOnChain(taskId, merge)
+            else await merge()
         } catch (err) {
             if (mergeFailedHead.get(d.pr) !== head) {
                 mergeFailedHead.set(d.pr, head)

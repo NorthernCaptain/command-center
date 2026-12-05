@@ -16,6 +16,7 @@ import {
     BLOCKED_REASON,
     CLEAN_LEFT_REASON,
     createWorkerService,
+    DUPLICATE_REASON,
     parseCloseAfter,
     isServerError,
     isTransportError,
@@ -270,6 +271,17 @@ function fakeHerdr() {
         workspaceClose: jest.fn(async () => ({})),
         agentList: jest.fn(async () => [...agents.values()]),
         agentFocus: jest.fn(async () => {}),
+        // by name or by pane id; the agent is kept under its new name
+        agentRename: jest.fn(async (target, name) => {
+            const [key, a] =
+                [...agents.entries()].find(
+                    ([k, x]) => k === target || x.paneId === target
+                ) || []
+            if (!a) throw herdrErr("agent_not_found")
+            agents.delete(key)
+            agents.set(name, { ...a, name })
+            return {}
+        }),
         agentRead: jest.fn(async () => ""),
         reportMetadata: jest.fn(async () => {}),
         setStatus(name, status) {
@@ -2738,7 +2750,7 @@ describe("early recovery", () => {
     })
 })
 
-describe("agentBusy (auto-merge waits for the agent)", () => {
+describe("agentBusy (idle re-check) and runOnChain", () => {
     test("live state wins over the stored one; queued prompts; herdr down", async () => {
         const env = setup()
         expect(await env.svc.agentBusy(1)).toBe(false) // no agent
@@ -2822,13 +2834,13 @@ describe("agentBusy (auto-merge waits for the agent)", () => {
         await delivered
     })
 
-    test("runWhenIdle: runs on the chain when idle; nothing starts mid-run", async () => {
+    test("runOnChain: runs on the chain even while the agent works; nothing starts mid-run", async () => {
         const env = setup()
         await started(env)
-        env.herdr.setStatus(NAME, "idle")
+        env.herdr.setStatus(NAME, "working")
         let finish
         const order = []
-        const run = env.svc.runWhenIdle(1, async () => {
+        const run = env.svc.runOnChain(1, async () => {
             order.push("merge start")
             await new Promise((r) => {
                 finish = r
@@ -2844,75 +2856,9 @@ describe("agentBusy (auto-merge waits for the agent)", () => {
         await new Promise((r) => setImmediate(r))
         expect(order).toEqual(["merge start"])
         finish()
-        expect(await run).toEqual({ ran: true, value: "merged" })
+        expect(await run).toBe("merged")
         await sent
         expect(order).toEqual(["merge start", "merge end", "prompt"])
-        // busy: fn is not run
-        env.herdr.setStatus(NAME, "working")
-        const fn = jest.fn()
-        expect(await env.svc.runWhenIdle(1, fn)).toEqual({ ran: false })
-        expect(fn).not.toHaveBeenCalled()
-    })
-
-    test("runWhenIdle: a prompt queued while herdr answers stops the run", async () => {
-        const env = setup()
-        await started(env)
-        env.herdr.setStatus(NAME, "idle")
-        const real = env.herdr.agentGet.getMockImplementation()
-        let answer
-        env.herdr.agentGet.mockImplementationOnce(
-            (name) =>
-                new Promise((res) => {
-                    answer = () => res(real(name))
-                })
-        )
-        const fn = jest.fn()
-        const run = env.svc.runWhenIdle(1, fn)
-        await new Promise((r) => setImmediate(r))
-        // queued straight into the outbox meanwhile
-        env.outbox.enqueue({ task_id: 1, text: "late", reason: "send" })
-        answer()
-        expect(await run).toEqual({ ran: false })
-        expect(fn).not.toHaveBeenCalled()
-        // and a delivery joining the chain meanwhile
-        env.herdr.agentGet.mockImplementationOnce(
-            (name) =>
-                new Promise((res) => {
-                    answer = () => res(real(name))
-                })
-        )
-        env.outbox.rows.forEach((r) => (r.status = "cancelled"))
-        const run2 = env.svc.runWhenIdle(1, fn)
-        await new Promise((r) => setImmediate(r))
-        const sent = env.svc.deliver(1, "more")
-        answer()
-        expect(await run2).toEqual({ ran: false })
-        expect(fn).not.toHaveBeenCalled()
-        await sent
-    })
-
-    test("runWhenIdle: work queued after it, behind an earlier operation, wins", async () => {
-        const env = setup()
-        await started(env)
-        env.herdr.setStatus(NAME, "idle")
-        let release
-        const earlier = env.svc.runWhenIdle(
-            1,
-            () =>
-                new Promise((r) => {
-                    release = r
-                })
-        )
-        await new Promise((r) => setImmediate(r))
-        const fn = jest.fn()
-        const merge = env.svc.runWhenIdle(1, fn)
-        // a revive asked for after the merge, still behind the earlier op
-        const later = env.svc.revive(1, { action: "fix the review comments" })
-        release()
-        await earlier
-        expect(await merge).toEqual({ ran: false })
-        expect(fn).not.toHaveBeenCalled()
-        await later
     })
 
     test("a prompt being sent or just sent: busy until the settle window passes", async () => {
@@ -3987,5 +3933,223 @@ describe("auto clean and close after done", () => {
         expect(env.bus.listenerCount()).toBe(0)
         await toDone(env)
         expect(env.herdr.agentPrompt).toHaveBeenCalledTimes(kickoff)
+    })
+})
+
+describe("agents restarted by hand (no herdr name)", () => {
+    /** The CLI restarted in its pane: herdr lists it without a name. */
+    function unname(env, over = {}) {
+        const a = env.herdr.agents.get(NAME)
+        env.herdr.agents.delete(NAME)
+        const anon = { ...a, name: null, ...over }
+        env.herdr.agents.set(`anon-${anon.paneId}`, anon)
+        return anon
+    }
+    const notified = (env, re) =>
+        env.notifier.notify.mock.calls.filter((c) => re.test(c[0].title))
+
+    test("a prompt reaches it under its name again; no second agent", async () => {
+        const env = setup()
+        await started(env)
+        const cur = env.sessions.current(1)
+        unname(env)
+        await env.clock.advance(20000)
+        env.herdr.workspaceCreate.mockClear()
+        expect((await env.svc.deliver(1, "go on")).status).toBe("sent")
+        expect(env.herdr.agentRename).toHaveBeenCalledWith(cur.pane_id, NAME)
+        expect(env.herdr.agentPrompt).toHaveBeenLastCalledWith(NAME, "go on", {
+            wait: false,
+        })
+        expect(env.sessions.current(1).id).toBe(cur.id)
+        expect(env.herdr.workspaceCreate).not.toHaveBeenCalled()
+        expect(env.store.eventTypes()).toContain("agent_renamed")
+    })
+
+    test("rename refused: the prompt goes to its pane", async () => {
+        const env = setup()
+        await started(env)
+        const cur = env.sessions.current(1)
+        unname(env)
+        await env.clock.advance(20000)
+        env.herdr.agentRename.mockRejectedValueOnce(herdrErr("x"))
+        expect((await env.svc.deliver(1, "go on")).status).toBe("sent")
+        expect(env.herdr.agentPrompt).toHaveBeenLastCalledWith(
+            cur.pane_id,
+            "go on",
+            { wait: false }
+        )
+        expect(env.store.eventTypes()).not.toContain("agent_renamed")
+    })
+
+    test("another agent under another name in the pane is not ours; herdr down counts as busy", async () => {
+        const env = setup()
+        await started(env)
+        await env.clock.advance(20000)
+        const a = env.herdr.agents.get(NAME)
+        env.herdr.agents.delete(NAME)
+        env.herdr.agents.set("other", {
+            ...a,
+            name: "other",
+            status: "working",
+        })
+        expect(await env.svc.agentBusy(1)).toBe(false)
+        expect(env.herdr.agentRename).not.toHaveBeenCalled()
+        env.herdr.agentGet
+            .mockResolvedValueOnce(null)
+            .mockRejectedValueOnce(herdrErr("socket"))
+        expect(await env.svc.agentBusy(1)).toBe(true)
+    })
+
+    test("resync gives our pane's unnamed agent its name back", async () => {
+        const env = setup()
+        await started(env)
+        const cur = env.sessions.current(1)
+        unname(env)
+        await env.svc.resync()
+        expect(env.herdr.agentRename).toHaveBeenCalledWith(cur.pane_id, NAME)
+        expect(env.herdr.agents.get(NAME)).toMatchObject({
+            paneId: cur.pane_id,
+        })
+        expect(env.sessions.current(1).id).toBe(cur.id)
+    })
+
+    test("revive adopts the conversation running in another pane instead of starting a second agent", async () => {
+        const env = setup()
+        await started(env)
+        const cur = env.sessions.current(1)
+        expect(cur.session_id).toBeTruthy()
+        await env.svc.action(1, "stop")
+        unname(env, { paneId: "p9", workspaceId: "w9" })
+        env.herdr.workspaceCreate.mockClear()
+        const r = await env.svc.revive(1, { action: "continue" })
+        expect(r).toMatchObject({ adopted: true })
+        expect(env.herdr.workspaceCreate).not.toHaveBeenCalled()
+        expect(env.herdr.agentRename).toHaveBeenCalledWith("p9", NAME)
+        expect(env.sessions.current(1)).toMatchObject({
+            name: NAME,
+            pane_id: "p9",
+            session_id: cur.session_id,
+        })
+    })
+
+    test("revive starts nothing while the conversation runs under another agent's name", async () => {
+        const env = setup()
+        await started(env)
+        await env.svc.action(1, "stop")
+        const a = env.herdr.agents.get(NAME)
+        env.herdr.agents.delete(NAME)
+        env.herdr.agents.set("t7-other", {
+            ...a,
+            name: "t7-other",
+            paneId: "p9",
+        })
+        env.herdr.workspaceCreate.mockClear()
+        await expect(
+            env.svc.revive(1, { action: "continue" })
+        ).rejects.toMatchObject({ code: "agent_running" })
+        expect(env.herdr.workspaceCreate).not.toHaveBeenCalled()
+        expect(notified(env, /two agents/)).toHaveLength(1)
+        expect(env.store.task(1).flags).toMatchObject({
+            now: true,
+            now_reason: DUPLICATE_REASON,
+        })
+        // held while that agent runs: no revive, no new alert, not resolved
+        env.outbox.enqueue({ task_id: 1, text: "later", reason: "x" })
+        await env.clock.advance(10 * 60 * 1000)
+        await env.svc.resync()
+        await env.svc.resync()
+        await env.svc.idle()
+        expect(env.herdr.workspaceCreate).not.toHaveBeenCalled()
+        expect(notified(env, /two agents/)).toHaveLength(1)
+        expect(env.store.eventTypes()).not.toContain("agent_duplicate_resolved")
+        // Leo closes it: Now cleared, the task is revived for what waited
+        env.herdr.agents.delete("t7-other")
+        await env.svc.resync()
+        await env.svc.idle()
+        expect(env.store.eventTypes()).toContain("agent_duplicate_resolved")
+        expect(env.store.task(1).flags.now_reason).not.toBe(DUPLICATE_REASON)
+        expect(env.herdr.workspaceCreate).toHaveBeenCalledTimes(1)
+    })
+
+    test("renaming that agent to ours (as the alert says) releases the task, and it is adopted", async () => {
+        const env = setup()
+        await started(env)
+        await env.svc.action(1, "stop")
+        const a = env.herdr.agents.get(NAME)
+        env.herdr.agents.delete(NAME)
+        env.herdr.agents.set("t7-other", {
+            ...a,
+            name: "t7-other",
+            paneId: "p9",
+        })
+        env.outbox.enqueue({ task_id: 1, text: "later", reason: "x" })
+        await env.svc.resync()
+        await env.svc.idle()
+        expect(env.store.eventTypes()).toContain("agent_duplicate")
+        env.herdr.workspaceCreate.mockClear()
+        await env.herdr.agentRename("p9", NAME)
+        await env.svc.resync()
+        await env.svc.idle()
+        expect(env.store.eventTypes()).toContain("agent_duplicate_resolved")
+        expect(env.herdr.workspaceCreate).not.toHaveBeenCalled()
+        expect(env.sessions.current(1)).toMatchObject({
+            name: NAME,
+            pane_id: "p9",
+        })
+    })
+
+    test("a duplicate flag left from before a restart is cleared once one agent runs", async () => {
+        const env = setup()
+        await started(env)
+        env.store.task(1).flags = {
+            ...env.store.task(1).flags,
+            now: true,
+            now_reason: DUPLICATE_REASON,
+        }
+        await env.svc.resync()
+        expect(env.store.task(1).flags).toMatchObject({ now: false })
+        // a task flagged for something else keeps it
+        env.store.task(1).flags.now = true
+        env.store.task(1).flags.now_reason = "other"
+        await env.svc.resync()
+        expect(env.store.task(1).flags).toMatchObject({
+            now: true,
+            now_reason: "other",
+        })
+    })
+
+    test("two agents on one conversation: prompts wait, Leo is told once; released when one is closed", async () => {
+        const env = setup()
+        await started(env)
+        await env.clock.advance(20000)
+        const a = env.herdr.agents.get(NAME)
+        env.herdr.agents.set("anon", { ...a, name: null, paneId: "p7" })
+        await env.svc.resync()
+        await env.svc.resync()
+        expect(env.store.task(1).flags).toMatchObject({
+            now: true,
+            now_reason: DUPLICATE_REASON,
+        })
+        expect(notified(env, /two agents/)).toHaveLength(1)
+        expect(notified(env, /two agents/)[0][0].body).toContain("p7")
+        env.herdr.agentPrompt.mockClear()
+        expect((await env.svc.deliver(1, "wait for it")).status).toBe("queued")
+        expect(env.herdr.agentPrompt).not.toHaveBeenCalled()
+        // Leo closes the extra one
+        env.herdr.agents.delete("anon")
+        await env.svc.resync()
+        await env.svc.idle()
+        expect(env.store.eventTypes()).toEqual(
+            expect.arrayContaining([
+                "agent_duplicate",
+                "agent_duplicate_resolved",
+            ])
+        )
+        expect(env.herdr.agentPrompt).toHaveBeenLastCalledWith(
+            NAME,
+            "wait for it",
+            { wait: false }
+        )
+        expect(env.store.task(1).flags).toMatchObject({ now: false })
     })
 })

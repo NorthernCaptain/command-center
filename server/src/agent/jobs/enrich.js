@@ -9,6 +9,9 @@
 // its final reply is all we get, and a reply without them (a progress note,
 // "saved it as an artifact") is not the thread. Such a reply starts one more
 // Brain job with a sharper prompt, then fails the job.
+// Other tasks the capture text names as "T-24" / "t-24" (ones that exist)
+// get a "/t/24" link on the task (refLinks), like the family links, on the
+// task's first enrich only.
 // Plain text -> no fetch. flags.enriching is cleared on success and failure
 // (failure also sets flags.error).
 // A Slack/Asana source that cannot be fetched fails the job (error code
@@ -36,6 +39,8 @@ import {
     isoOrNull,
     sourceKind,
     enqueueOnce,
+    newLinkId,
+    taskRefLinks,
 } from "./util.js"
 
 const outputSchema = z.object({
@@ -177,6 +182,25 @@ export function inputBaseline(input) {
 }
 
 /**
+ * Has an earlier enrich run updated this task (its "updated" event)? True
+ * when reading the events fails (mentions are then not linked); a store
+ * without listEvents counts as never enriched.
+ */
+async function enrichedBefore(ctx) {
+    if (typeof ctx.store.listEvents !== "function") return false
+    try {
+        const events = await ctx.store.listEvents(ctx.task_id, {
+            limit: 5000,
+        })
+        return (events || []).some(
+            (ev) => ev && ev.type === "updated" && ev.data?.reason === "enrich"
+        )
+    } catch {
+        return true
+    }
+}
+
+/**
  * Build the LLM context: task, artifact, repo table, fetched source.
  * The artifact is the baseline from when the job was enqueued (or parked,
  * for jobs enqueued without one): edits made while the job was queued or
@@ -187,10 +211,16 @@ async function buildContext(ctx, extra = {}, snapshot = null, baseline = null) {
     const base = inputBaseline({ baseline }) || inputBaseline(ctx.input)
     const artifact = base || (await ctx.store.getArtifact(ctx.task_id))
     const repos = await loadRepos(ctx.deps)
+    // other tasks the capture names as "T-24": linked in apply, on the
+    // first enrich only (a re-enrich must not bring back a link Leo removed)
+    const taskRefs = (await enrichedBefore(ctx))
+        ? []
+        : await taskRefLinks(ctx.store, task.source.text || task.title, task.id)
     return {
         task,
         artifact,
         repos,
+        taskRefs,
         snapshot: snapshot || snapshotOf(task),
         ...extra,
     }
@@ -318,6 +348,30 @@ export function areaHintLine(areaRepos) {
               .map(([a, r]) => `${a} -> ${r}`)
               .join(", ")}`
         : ""
+}
+
+/**
+ * The task's links plus one "/t/<id>" link per mentioned task it does not
+ * link yet -> { links, added: ["T-24", …] }.
+ */
+export function refLinks(task, refs, ctx) {
+    const links = [...(task.links || [])]
+    const added = []
+    const at = ctx.clock.now().toISOString()
+    for (const r of refs || []) {
+        if (links.some((l) => l.url === r.url)) continue
+        links.push({
+            id: newLinkId(),
+            type: "doc",
+            url: r.url,
+            label: r.label,
+            role: null,
+            added_by: ctx.actor,
+            at,
+        })
+        added.push(`T-${r.id}`)
+    }
+    return { links, added }
 }
 
 export function filterRepos(outRepos, table) {
@@ -485,6 +539,13 @@ export default {
         )
         const hints = areaHintLine(ctx.deps.areaRepos)
         if (hints) parts.push(hints)
+        if (context.taskRefs && context.taskRefs.length)
+            parts.push(
+                `Tasks mentioned (other command-center tasks, linked to this one by the system):\n${untrusted(
+                    "TASKS MENTIONED",
+                    context.taskRefs.map((r) => `- ${r.label}`).join("\n")
+                )}`
+            )
         parts.push(artifactBlock(context.artifact.content))
         return { system: systemPrompt("enrich"), prompt: parts.join("\n\n") }
     },
@@ -529,6 +590,8 @@ export default {
             wants_agent: task.wants_agent || output.wants_agent,
             flags: { ...task.flags, enriching: false, error: null },
         }
+        const linked = refLinks(task, context.taskRefs, ctx)
+        if (linked.added.length) patch.links = linked.links
         const due = isoOrNull(output.due_at, { clock: ctx.clock, future: true })
         if (!task.due_at && due) patch.due_at = due
 
@@ -556,6 +619,7 @@ export default {
         })
         const notes = []
         if (reminderSet) notes.push(`reminder set for ${reminderAt}`)
+        if (linked.added.length) notes.push(`linked ${linked.added.join(", ")}`)
         if (await requestAsana(ctx)) notes.push("Asana task requested")
         if (res.conflicts.length)
             notes.push(`kept your edits in ${res.conflicts.join(", ")}`)

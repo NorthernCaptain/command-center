@@ -406,6 +406,11 @@ export function createHerdrClient({
             return agents.map(toAgentInfo).filter(Boolean)
         },
 
+        /** Give the agent in target (a pane id or name) a new name. */
+        agentRename(target, name) {
+            return request("agent.rename", { target, name })
+        },
+
         agentFocus(target) {
             return request("agent.focus", { target })
         },

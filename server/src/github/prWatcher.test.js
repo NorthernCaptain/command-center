@@ -2543,11 +2543,6 @@ describe("verification", () => {
 // ---------------------------------------------------------------------------
 
 describe("auto-merge", () => {
-    /** workerService.runWhenIdle fake: runs the merge unless busy. */
-    const idleRunner = (busy) =>
-        jest.fn(async (id, fn) =>
-            busy ? { ran: false } : { ran: true, value: await fn() }
-        )
     const review = (login, state, at, commitId = HEAD) => ({
         author: { login },
         state,
@@ -2651,11 +2646,11 @@ describe("auto-merge", () => {
         )
     })
 
-    test("not merged: setting off, not ready, open feedback, agent working", async () => {
+    test("not merged: setting off, not ready, open feedback", async () => {
         const log = { warn: jest.fn(), info: jest.fn(), debug() {}, error() {} }
-        const { gh, watcher, settingsRepo, workerService } = await claimedSetup(
-            { opts: { log } }
-        )
+        const { gh, watcher, settingsRepo } = await claimedSetup({
+            opts: { log },
+        })
         const heldLogs = () =>
             log.info.mock.calls
                 .filter((c) => c[1] === "auto-merge held")
@@ -2678,33 +2673,72 @@ describe("auto-merge", () => {
                 draft: false,
             },
         ])
-        // the agent is at work on the task
-        workerService.runWhenIdle = idleRunner(true)
-        gh.prs[`${REPO}#812`] = ready()
-        await watcher.pollTask(1)
-        expect(workerService.runWhenIdle).toHaveBeenCalledWith(
-            1,
-            expect.any(Function)
-        )
-        expect(gh.mergePr).not.toHaveBeenCalled()
         // an open review comment on the PR
-        workerService.runWhenIdle = idleRunner(false)
+        gh.prs[`${REPO}#812`] = ready()
         gh.rcs[`${REPO}#812`] = [rc(1)]
+        await watcher.pollTask(1)
+        await watcher.pollTask(1) // same items: logged once
+        // another item holds it too: logged again with both
+        gh.rcs[`${REPO}#812`] = [rc(1), rc(2)]
         await watcher.pollTask(1)
         expect(gh.mergePr).not.toHaveBeenCalled()
         expect(await eventsOf("pr_auto_merged")).toHaveLength(0)
         // why it waited, in the log
         expect(heldLogs().map((l) => l.reason)).toEqual([
             "not mergeable on GitHub",
-            "agent at work",
+            "feedback not settled",
             "feedback not settled",
         ])
-        expect(heldLogs()[2].items).toEqual(["gh-rc-1:open"])
+        expect(heldLogs()[1].items).toEqual(["gh-rc-1:open"])
+        expect(heldLogs()[2].items).toEqual(["gh-rc-1:open", "gh-rc-2:open"])
+    })
+
+    test("a busy agent does not hold the merge: it runs on the task's worker chain", async () => {
+        const { gh, watcher, workerService } = await claimedSetup()
+        const order = []
+        workerService.runOnChain = jest.fn(async (id, fn) => {
+            order.push("chain")
+            return fn()
+        })
+        gh.mergePr = jest.fn(async () => {
+            order.push("merge")
+        })
+        gh.prs[`${REPO}#812`] = ready()
+        await watcher.pollTask(1)
+        expect(workerService.runOnChain).toHaveBeenCalledWith(
+            1,
+            expect.any(Function)
+        )
+        expect(order).toEqual(["chain", "merge"])
+        expect(await eventsOf("pr_auto_merged")).toHaveLength(1)
+    })
+
+    test("an APPROVE review with a note does not hold the merge; other reviews do", async () => {
+        const { gh, watcher } = await claimedSetup()
+        gh.mergePr = jest.fn(async () => {})
+        const withNote = (id, state) => ({
+            ...review("bob", state, "2026-11-07T12:05:00Z"),
+            id,
+            body: "Docs note (non-blocking): update the scenario list.",
+        })
+        // a COMMENTED review with text holds it
+        gh.prs[`${REPO}#812`] = ready({
+            reviews: [withNote(61, "APPROVED"), withNote(62, "COMMENTED")],
+        })
+        await watcher.pollTask(1)
+        const fb = await feedback()
+        expect(fb["gh-rv-61"]).toMatchObject({ actionable: true })
+        expect(fb["gh-rv-62"]).toMatchObject({ actionable: true })
+        expect(gh.mergePr).not.toHaveBeenCalled()
+        // only the approval left open: merged; its item stays for the agent
+        await resolve("gh-rv-62", { status: "no_action", note: "n/a" })
+        await watcher.pollTask(1)
+        expect((await feedback())["gh-rv-61"].status || "open").toBe("open")
+        expect(gh.mergePr).toHaveBeenCalledTimes(1)
     })
 
     test("resolved feedback blocks the merge until it is verified", async () => {
-        const { gh, watcher, workerService } = await claimedSetup()
-        workerService.runWhenIdle = idleRunner(false)
+        const { gh, watcher } = await claimedSetup()
         gh.mergePr = jest.fn(async () => {})
         gh.rcs[`${REPO}#812`] = [rc(1001)]
         gh.prs[`${REPO}#812`] = ready()
@@ -2739,8 +2773,7 @@ describe("auto-merge", () => {
     })
 
     test("UNSTABLE: a failed optional check merges only once its item is settled", async () => {
-        const { gh, watcher, workerService } = await claimedSetup()
-        workerService.runWhenIdle = idleRunner(false)
+        const { gh, watcher } = await claimedSetup()
         gh.mergePr = jest.fn(async () => {})
         const checks = [
             {
@@ -2778,8 +2811,7 @@ describe("auto-merge", () => {
     })
 
     test("a failed merge is logged once per head and retried next poll", async () => {
-        const { gh, watcher, workerService } = await claimedSetup()
-        workerService.runWhenIdle = idleRunner(false)
+        const { gh, watcher } = await claimedSetup()
         gh.prs[`${REPO}#812`] = ready()
         gh.mergePr = jest.fn(async () => {
             throw new Error("Pull request is not mergeable")

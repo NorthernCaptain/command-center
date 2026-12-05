@@ -150,6 +150,15 @@ center agent to Codex at any time, for example when Claude credits run out.
   as "saved the transcript as an artifact") starts one retry job
   (`…-a2`), then fails the job as `source_unavailable`. A
   `CANNOT READ: <reason>` reply fails it at once.
+- **Task mentions**: `T-24` / `t-24` in Leo's words (the capture text
+  for enrich; his chat message and own comments for assist) names
+  another task. The job looks each one up (unknown ids and the task
+  itself are skipped) and lists it in the prompt with its app link
+  `/t/24` and label `T-24: <title>`. Enrich links every mentioned task to
+  the new task; assist adds the link when Leo asks ("add a link to
+  T-24"), and turns the model's `T-24` or `https://<host>/t/24` into
+  `/t/24`, the path the family links use, so it opens on the local or
+  the tailnet host. Like other task-to-task links, viewers never see it.
 - **Repo knowledge**: the repo table in `~/work/tree/AGENTS.md` §0
   (names, aliases, default branches) plus read-only `gh` search in
   `acme`. It does not read the stale local checkouts in
