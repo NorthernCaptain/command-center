@@ -5,7 +5,7 @@
  */
 
 // Register the command-center MCP server and worker skill for Claude Code
-// and Codex (install/register-mcp.sh is the entry point). Idempotent; every
+// and Codex, and the worker skill for opencode (install/register-mcp.sh is the entry point). Idempotent; every
 // file is backed up (<file>.bak.<ts>) before it is changed; --dry-run only
 // reports. Never prints the token.
 //
@@ -20,8 +20,10 @@
 //     env_http_headers = { "X-CC-Task" = "CC_TASK_ID" }
 //     # command-center:end
 //   The file then holds the token, so it is written 0600.
-// - Skill: ~/.claude/skills/command-center and ~/.codex/skills/command-center
-//   are symlinks to <repo>/skills/command-center.
+// - Skill: ~/.claude/skills/command-center, ~/.codex/skills/command-center
+//   and ~/.config/opencode/skill/command-center are symlinks to
+//   <repo>/skills/command-center. opencode needs no MCP registration: the
+//   worker service gives each opencode agent the server per launch (env).
 
 import nodeFs from "node:fs"
 import os from "node:os"
@@ -232,6 +234,7 @@ export function parseOptions(argv, env = {}) {
         tokenFile: null,
         claude: true,
         codex: true,
+        opencode: true,
     }
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i]
@@ -248,6 +251,7 @@ export function parseOptions(argv, env = {}) {
         else if (a === "--token-file") opts.tokenFile = value()
         else if (a === "--no-claude") opts.claude = false
         else if (a === "--no-codex") opts.codex = false
+        else if (a === "--no-opencode") opts.opencode = false
         else throw new Error(`unknown option: ${a}`)
     }
     if (!opts.url) {
@@ -329,6 +333,24 @@ export function register(opts, { fs = nodeFs, now = timestamp } = {}) {
             linkSkill({
                 src: skillSrc,
                 dest: path.join(home, ".codex", "skills", SERVER_NAME),
+                dryRun: opts.dryRun,
+                fs,
+                now,
+            })
+        )
+    }
+    if (opts.opencode) {
+        report(
+            "opencode skill",
+            linkSkill({
+                src: skillSrc,
+                dest: path.join(
+                    home,
+                    ".config",
+                    "opencode",
+                    "skill",
+                    SERVER_NAME
+                ),
                 dryRun: opts.dryRun,
                 fs,
                 now,

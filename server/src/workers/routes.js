@@ -7,11 +7,16 @@
 // roles) plus the task/board extras. See phase2-contracts.md (C).
 
 import { z } from "zod"
+import { OPENCODE_MODEL_IDS } from "../contracts/agentKinds.js"
 import { WORKER_KINDS } from "../contracts/schemas.js"
 import { ACTIONS } from "./workerService.js"
 
 const StartBody = z
-    .object({ kind: z.enum(WORKER_KINDS).optional() })
+    .object({
+        kind: z.enum(WORKER_KINDS).optional(),
+        // the opencode model (kind opencode only; else ignored)
+        model: z.enum(OPENCODE_MODEL_IDS).optional(),
+    })
     .passthrough()
 const ActionBody = z
     .object({
@@ -22,12 +27,13 @@ const ActionBody = z
         clean: z.boolean().optional(),
         // relaunch: the agent kind
         kind: z.enum(WORKER_KINDS).optional(),
+        model: z.enum(OPENCODE_MODEL_IDS).optional(),
     })
     .passthrough()
 const ActionName = z.enum(ACTIONS)
 
 /**
- * POST /tasks/:id/start            { kind? }               -> 202 { session, warnings }
+ * POST /tasks/:id/start            { kind?, model? }             -> 202 { session, warnings }
  * POST /tasks/:id/actions/:name    { text?, quote?, id? }  -> { ok, delivery?, ... }
  * GET  /tasks/:id/agent                                    -> agentState | null
  */
@@ -39,6 +45,7 @@ export function mountWorkers(api, helpers, { workerService }) {
         const body = parse(StartBody, req.body ?? {}, "start")
         const r = await workerService.startTask(id, {
             kind: body.kind,
+            model: body.model,
             actor: ACTOR,
         })
         res.status(202).json(r)

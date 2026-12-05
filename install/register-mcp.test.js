@@ -306,6 +306,7 @@ describe("parseOptions", () => {
             tokenFile: null,
             claude: true,
             codex: true,
+            opencode: true,
         })
         expect(
             parseOptions(
@@ -319,6 +320,7 @@ describe("parseOptions", () => {
                     "/t",
                     "--no-claude",
                     "--no-codex",
+                    "--no-opencode",
                     "--url",
                     "http://localhost:9000/mcp",
                 ],
@@ -331,6 +333,7 @@ describe("parseOptions", () => {
             tokenFile: "/t",
             claude: false,
             codex: false,
+            opencode: false,
             url: "http://localhost:9000/mcp",
         })
         expect(parseOptions([], { CC_LOCAL_PORT: "7790" }).url).toBe(
@@ -371,6 +374,7 @@ describe("register / main", () => {
         expect(out.text).toMatch(/^dry run: nothing was changed\n/)
         expect(out.text).toContain("would-installed claude mcp server")
         expect(out.text).toContain("would-installed codex skill")
+        expect(out.text).toContain("would-installed opencode skill")
         expect(out.text).not.toContain(TOKEN)
         expect(fs.existsSync(path.join(home, ".claude.json"))).toBe(false)
         expect(fs.existsSync(path.join(home, ".codex"))).toBe(false)
@@ -384,7 +388,19 @@ describe("register / main", () => {
             `installed claude skill: ${path.join(home, ".claude", "skills", "command-center")}`,
             `installed codex mcp server: ${path.join(home, ".codex", "config.toml")}`,
             `installed codex skill: ${path.join(home, ".codex", "skills", "command-center")}`,
+            `installed opencode skill: ${path.join(home, ".config", "opencode", "skill", "command-center")}`,
         ])
+        const link = path.join(
+            home,
+            ".config",
+            "opencode",
+            "skill",
+            "command-center"
+        )
+        expect(fs.lstatSync(link).isSymbolicLink()).toBe(true)
+        expect(fs.readlinkSync(link)).toBe(
+            path.join(repo, "skills", "command-center")
+        )
         const claude = JSON.parse(
             fs.readFileSync(path.join(home, ".claude.json"), "utf8")
         )
@@ -395,7 +411,7 @@ describe("register / main", () => {
         expect(again.every((l) => l.startsWith("unchanged "))).toBe(true)
         // update with backup is reported
         fs.writeFileSync(path.join(home, ".claude.json"), "{}")
-        const upd = register(opts({ codex: false }), { now })
+        const upd = register(opts({ codex: false, opencode: false }), { now })
         expect(upd[0]).toMatch(/^updated claude mcp server: .*\(backup .*\)$/)
         expect(upd).toHaveLength(2)
     })
@@ -403,11 +419,45 @@ describe("register / main", () => {
     test("codex only with an explicit token file", () => {
         const tf = path.join(root, "tok")
         fs.writeFileSync(tf, "abc\n")
-        const lines = register(opts({ claude: false, tokenFile: tf }), { now })
+        const lines = register(
+            opts({ claude: false, opencode: false, tokenFile: tf }),
+            { now }
+        )
         expect(lines).toHaveLength(2)
         expect(
             fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8")
         ).toContain('"Bearer abc"')
+    })
+
+    test("opencode only: just the skill link, no token needed, backed up when a folder is there", () => {
+        const o = opts({
+            claude: false,
+            codex: false,
+            tokenFile: "/nope/token",
+        })
+        const dest = path.join(
+            home,
+            ".config",
+            "opencode",
+            "skill",
+            "command-center"
+        )
+        expect(register(o, { now })).toEqual([
+            `installed opencode skill: ${dest}`,
+        ])
+        expect(fs.existsSync(path.join(home, ".codex"))).toBe(false)
+        expect(fs.existsSync(path.join(home, ".claude"))).toBe(false)
+        expect(register(o, { now })).toEqual([
+            `unchanged opencode skill: ${dest}`,
+        ])
+        fs.rmSync(dest)
+        fs.mkdirSync(dest)
+        const [line] = register(o, { now })
+        expect(line).toMatch(/^updated opencode skill: .*\(backup .*\)$/)
+        expect(fs.lstatSync(dest).isSymbolicLink()).toBe(true)
+        expect(
+            register({ ...o, dryRun: true, opencode: true }, { now })[0]
+        ).toMatch(/^would-unchanged opencode skill/)
     })
 
     test("errors: missing skill, helper, token, empty token", () => {

@@ -8,6 +8,10 @@
 import {
     AGENT_KIND_LABELS,
     AGENT_KINDS,
+    DEFAULT_OPENCODE_MODEL,
+    OPENCODE_MODELS,
+    opencodeModel,
+    opencodeModelLabel,
 } from "../../../server/src/contracts/agentKinds.js"
 import {
     DEFAULT_REVIEW_MODEL,
@@ -56,7 +60,14 @@ export const LANES = [
 ]
 export const PROVIDERS = ["claude-sdk", "claude-cli", "codex"]
 export const WORKER_KINDS = AGENT_KINDS
-export { AGENT_KIND_LABELS }
+export { AGENT_KIND_LABELS, DEFAULT_OPENCODE_MODEL, OPENCODE_MODELS }
+
+/** "Claude", or "OpenCode · Neon, high" for an opencode agent with its model. */
+export function agentLabel(kind, model) {
+    if (kind === "opencode" && opencodeModel(model))
+        return opencodeModelLabel(model)
+    return AGENT_KIND_LABELS[kind] || kind
+}
 /** "claude (Opus, high)", or just the kind on its default model. */
 export function reviewAgentLabel(kind, id) {
     const m = reviewModel(kind, id)
@@ -75,6 +86,7 @@ export const SETTINGS_DEFAULTS = {
     "center.auto_fallback": false,
     "center.models": {},
     "workers.default_kind": "claude",
+    "workers.opencode_model": DEFAULT_OPENCODE_MODEL,
     "workers.auto_clean_on_done": true,
     "github.poll_minutes": 15,
     "github.auto_merge": true,

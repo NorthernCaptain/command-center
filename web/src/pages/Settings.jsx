@@ -12,7 +12,9 @@ import { useApp } from "../components/AppContext.jsx"
 import { useToast } from "../components/Toasts.jsx"
 import { api, errorMessage } from "../lib/api.js"
 import {
+    DEFAULT_OPENCODE_MODEL,
     DEFAULT_REVIEW_MODEL,
+    OPENCODE_MODELS,
     PROVIDERS,
     REVIEW_MODELS,
     SETTINGS_DEFAULTS,
@@ -27,6 +29,7 @@ export const SETTING_KEYS = [
     "center.auto_fallback",
     "center.models",
     "workers.default_kind",
+    "workers.opencode_model",
     "workers.auto_clean_on_done",
     "github.poll_minutes",
     "github.auto_merge",
@@ -47,7 +50,10 @@ const DEFAULTS = SETTINGS_DEFAULTS
 const intIn = (v, min, max) =>
     typeof v === "number" && Number.isInteger(v) && v >= min && v <= max
 
-/** Model (with effort) of a review agent kind; "default" is the CLI's own. */
+/**
+ * Model (with effort) of a review agent kind; "default" is the CLI's own
+ * (opencode has none: its default is neon-high).
+ */
 function ReviewModel({ label, kind, value, onChange }) {
     return (
         <label className="field">
@@ -58,7 +64,11 @@ function ReviewModel({ label, kind, value, onChange }) {
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
             >
-                <option value={DEFAULT_REVIEW_MODEL}>{kind} default</option>
+                <option value={DEFAULT_REVIEW_MODEL}>
+                    {kind === "opencode"
+                        ? `opencode default (${defaultOpencodeLabel})`
+                        : `${kind} default`}
+                </option>
                 {(REVIEW_MODELS[kind] || []).map((m) => (
                     <option key={m.id} value={m.id}>
                         {m.label}
@@ -68,6 +78,10 @@ function ReviewModel({ label, kind, value, onChange }) {
         </label>
     )
 }
+
+const defaultOpencodeLabel = OPENCODE_MODELS.find(
+    (m) => m.id === DEFAULT_OPENCODE_MODEL
+).label
 
 /** Client-side checks (same ranges as the server's SETTINGS_SCHEMAS). */
 export function settingErrors(form) {
@@ -363,6 +377,23 @@ function CenterSettings() {
                         {WORKER_KINDS.map((k) => (
                             <option key={k} value={k}>
                                 {k}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+                <label className="field">
+                    <span>OpenCode model</span>
+                    <select
+                        className="input"
+                        aria-label="OpenCode model"
+                        value={form["workers.opencode_model"]}
+                        onChange={(e) =>
+                            set("workers.opencode_model", e.target.value)
+                        }
+                    >
+                        {OPENCODE_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>
+                                {m.label}
                             </option>
                         ))}
                     </select>

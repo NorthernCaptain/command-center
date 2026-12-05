@@ -9,6 +9,7 @@ import {
     DEFAULT_HEADERS_HELPER,
     MCP_SERVER_NAME,
     REVIEW_HEADER_ENV,
+    launchEnv,
     mcpLaunchArgs,
     quietLaunchArgs,
 } from "./mcpArgs.js"
@@ -75,6 +76,14 @@ describe("mcpLaunchArgs", () => {
         expect(quietLaunchArgs("klaude")).toEqual([])
     })
 
+    test("quietLaunchArgs: opencode runs standalone (sees the env) and auto", () => {
+        expect(quietLaunchArgs("opencode")).toEqual(["--standalone", "--auto"])
+    })
+
+    test("opencode has no launch args (its MCP config is env)", () => {
+        expect(mcpLaunchArgs("opencode", { url: URL_ })).toEqual([])
+    })
+
     test("other kinds or no url: nothing", () => {
         expect(mcpLaunchArgs("gemini", { url: URL_ })).toEqual([])
         expect(mcpLaunchArgs("claude", {})).toEqual([])
@@ -119,5 +128,72 @@ describe("mcpLaunchArgs", () => {
         expect(
             JSON.parse(args[1]).mcpServers[MCP_SERVER_NAME].headersHelper
         ).toBe(DEFAULT_HEADERS_HELPER)
+    })
+})
+
+describe("launchEnv", () => {
+    test("opencode task worker: model + MCP server in the inline config, secrets by env reference", () => {
+        const env = launchEnv("opencode", { url: URL_, model: "neon-high" })
+        expect(Object.keys(env).sort()).toEqual([
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_DISABLE_AUTOUPDATE",
+        ])
+        expect(env.OPENCODE_DISABLE_AUTOUPDATE).toBe("1")
+        expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT)).toEqual({
+            model: "opencode/gemini-4-neon#high",
+            mcp: {
+                servers: {
+                    "command-center": {
+                        type: "remote",
+                        url: URL_,
+                        oauth: false,
+                        headers: {
+                            Authorization: "Bearer {env:CC_TOKEN}",
+                            "X-CC-Task": "{env:CC_TASK_ID}",
+                        },
+                    },
+                },
+            },
+        })
+    })
+
+    test("opencode review agent: X-CC-Review header, its model", () => {
+        const env = launchEnv("opencode", {
+            url: URL_,
+            headerEnv: REVIEW_HEADER_ENV,
+            model: "hydrogen-medium",
+        })
+        const cfg = JSON.parse(env.OPENCODE_CONFIG_CONTENT)
+        expect(cfg.model).toBe("opencode/gemini-4-hydrogen#medium")
+        expect(cfg.mcp.servers["command-center"].headers).toEqual({
+            Authorization: "Bearer {env:CC_TOKEN}",
+            "X-CC-Review": "{env:CC_REVIEW_ID}",
+        })
+    })
+
+    test("no model or an unknown one: the default model, never none; no url: no MCP", () => {
+        for (const model of [undefined, "default", "gpt-6"]) {
+            const cfg = JSON.parse(
+                launchEnv("opencode", { model }).OPENCODE_CONFIG_CONTENT
+            )
+            expect(cfg).toEqual({ model: "opencode/gemini-4-neon#high" })
+        }
+        expect(launchEnv("opencode").OPENCODE_CONFIG_CONTENT).toContain(
+            "opencode/gemini-4-neon#high"
+        )
+    })
+
+    test("never the google provider, no token in the text", () => {
+        const text = launchEnv("opencode", {
+            url: URL_,
+            model: "carbon-high",
+        }).OPENCODE_CONFIG_CONTENT
+        expect(text).not.toContain("google/")
+        expect(text).not.toMatch(/Bearer [^{]/)
+    })
+
+    test("other kinds: no env", () => {
+        for (const k of ["claude", "klaude", "codex"])
+            expect(launchEnv(k, { url: URL_ })).toEqual({})
     })
 })

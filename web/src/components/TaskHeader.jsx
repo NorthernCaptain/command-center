@@ -334,7 +334,12 @@ export default function TaskHeader({
                             task={task}
                             label="Relaunch"
                             askRepo={false}
-                            onStart={(kind) => onAction("relaunch", { kind })}
+                            onStart={(kind, _repo, model) =>
+                                onAction("relaunch", {
+                                    kind,
+                                    ...(model ? { model } : {}),
+                                })
+                            }
                             {...(api ? { api } : {})}
                         />
                     ) : null}

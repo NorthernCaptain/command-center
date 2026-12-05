@@ -231,6 +231,19 @@ describe("routes", () => {
             "/api/tasks/5/start",
             { kind: "codex" },
         ],
+        [
+            () => api.startTask(5, { kind: "opencode", model: "carbon-high" }),
+            "POST",
+            "/api/tasks/5/start",
+            { kind: "opencode", model: "carbon-high" },
+        ],
+        // a model only goes with a kind
+        [
+            () => api.startTask(5, { model: "carbon-high" }),
+            "POST",
+            "/api/tasks/5/start",
+            {},
+        ],
         [() => api.startTask(5), "POST", "/api/tasks/5/start", {}],
         [
             () => api.taskAction(5, "send", { text: "hi", quote: "q" }),

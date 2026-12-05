@@ -1916,6 +1916,35 @@ describe("Task page: worker flow (phase 2)", () => {
         })
     })
 
+    it("Start with an opencode model sends kind and model", async () => {
+        const res = workerResponse(
+            { agent: null, outbox: [] },
+            { status: "ready", repos: [{ name: "aws-lambda", role: "main" }] }
+        )
+        const f = await setupWorker(
+            {
+                "POST /api/tasks/12/start": reply(202, { session: { id: 1 } }),
+                "GET /api/settings": { settings: {} },
+            },
+            res
+        )
+        fireEvent.change(screen.getByLabelText("Agent kind"), {
+            target: { value: "opencode:carbon-high" },
+        })
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Start with OpenCode · Carbon, high",
+            })
+        )
+        expect(
+            await screen.findByText("Starting OpenCode · Carbon, high…")
+        ).toBeInTheDocument()
+        expect(f.find("POST", "/api/tasks/12/start")[0].body).toEqual({
+            kind: "opencode",
+            model: "carbon-high",
+        })
+    })
+
     it("a start that fails after the repo was saved keeps the repo; the retry only starts", async () => {
         const res = workerResponse(
             { agent: null, outbox: [] },

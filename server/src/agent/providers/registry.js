@@ -6,6 +6,8 @@
 // Provider registry backed by settingsRepo (runtime switchable). Settings are
 // read on every call so a switch takes effect for the next job.
 
+import { DEFAULT_OPENCODE_MODEL } from "../../contracts/agentKinds.js"
+
 export const DEFAULT_MODELS = {
     "claude-sdk": { light: "claude-haiku-5-5", heavy: "claude-sonnet-5-5" },
     "claude-cli": { light: "claude-haiku-5-5", heavy: "claude-sonnet-5-5" },
@@ -18,6 +20,7 @@ export const DEFAULT_SETTINGS = {
     "center.auto_fallback": false,
     "center.models": DEFAULT_MODELS,
     "workers.default_kind": "claude",
+    "workers.opencode_model": DEFAULT_OPENCODE_MODEL,
 }
 
 /**

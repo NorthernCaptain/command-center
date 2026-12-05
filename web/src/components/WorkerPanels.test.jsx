@@ -188,6 +188,31 @@ describe("AgentPanel", () => {
         rerender(<AgentPanel agent={null} />)
         expect(screen.getByText("No live agent.")).toBeInTheDocument()
     })
+
+    it("shows the model of an opencode agent", () => {
+        const task = sampleTask({
+            worker_kind: "opencode",
+            worker_model: "hydrogen-high",
+        })
+        const { rerender } = render(
+            <AgentPanel
+                agent={{ state: "idle", kind: "opencode", name: "t1-x" }}
+                task={task}
+            />
+        )
+        expect(
+            screen.getByText("OpenCode · Hydrogen, high")
+        ).toBeInTheDocument()
+        rerender(<AgentPanel agent={null} task={task} />)
+        expect(
+            screen.getByText(
+                "No live agent. Last worker: OpenCode · Hydrogen, high."
+            )
+        ).toBeInTheDocument()
+        // no kind: a dash, not a model
+        rerender(<AgentPanel agent={{ state: "gone" }} task={task} />)
+        expect(screen.queryByText(/OpenCode/)).toBeNull()
+    })
 })
 
 describe("DeliverablesPanel", () => {

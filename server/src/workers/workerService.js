@@ -18,11 +18,17 @@ import { enqueueOnce, errMessage } from "../agent/jobs/util.js"
 import { currentRound, feedbackDedupeKey } from "../contracts/feedback.js"
 import { canCreatePr, canTransition, prClosed } from "../contracts/lifecycle.js"
 import { WORKER_KINDS } from "../contracts/schemas.js"
-import { AGENT_KINDS, baseKind, kindEnv } from "../contracts/agentKinds.js"
+import {
+    AGENT_KINDS,
+    DEFAULT_OPENCODE_MODEL,
+    baseKind,
+    kindEnv,
+    opencodeModel,
+} from "../contracts/agentKinds.js"
 import { systemClock } from "../util/clock.js"
 import { AppError, NotFoundError, ValidationError } from "../util/errors.js"
 import { nullLogger } from "../util/logger.js"
-import { mcpLaunchArgs, quietLaunchArgs } from "./mcpArgs.js"
+import { launchEnv, mcpLaunchArgs, quietLaunchArgs } from "./mcpArgs.js"
 import { sameAgent } from "../herdr/agentIdentity.js"
 import { findLimitLine } from "../herdr/usageLimit.js"
 import { freeAgentName } from "../herdr/agentNames.js"
@@ -198,6 +204,18 @@ export function createWorkerService({
                       ? { headersHelper: mcpHeadersHelper }
                       : {}),
               })
+    /**
+     * Env that gives an opencode worker its model and the MCP server (inline
+     * config, mcpArgs.js launchEnv); {} for the other kinds. Set at
+     * workspace creation, the only place an agent's env is set.
+     */
+    const mcpEnv = (kind, model) =>
+        launchEnv(kind, {
+            model,
+            ...(mcpHeadersHelper === false
+                ? {}
+                : { url: `http://127.0.0.1:${localPort}/mcp` }),
+        })
 
     const chains = new Map()
     const opGen = new Map() // taskId -> count of operations begun
@@ -403,6 +421,32 @@ export function createWorkerService({
         return k
     }
 
+    /**
+     * The opencode model id of a worker of `kind`: the explicit one (an
+     * unknown id is a ValidationError), else the task's, else the
+     * workers.opencode_model setting, else the default. null for any other
+     * kind. An opencode agent always gets an explicit model, so it can never
+     * fall back to another provider.
+     */
+    async function modelFor(task, kind, model) {
+        if (baseKind(kind) !== "opencode") return null
+        if (model) {
+            if (!opencodeModel(model))
+                throw new ValidationError(`invalid opencode model: ${model}`)
+            return model
+        }
+        if (opencodeModel(task.worker_model)) return task.worker_model
+        let m = null
+        if (settingsRepo) {
+            try {
+                m = await settingsRepo.get("workers.opencode_model", null)
+            } catch {
+                m = null
+            }
+        }
+        return opencodeModel(m) ? m : DEFAULT_OPENCODE_MODEL
+    }
+
     function envFor(taskId) {
         return {
             CC_TASK_ID: String(taskId),
@@ -580,13 +624,18 @@ export function createWorkerService({
      */
     async function launch(taskId, task, opts) {
         const { kind, name, args = [], prompt, eventType, actor, data } = opts
+        const model = opts.model ?? null
         let ws
         try {
             ws = await herdr.workspaceCreate({
                 cwd: treeDir,
                 label: `T-${taskId} ${oneLine(task.title, 40)}`,
                 // the kind's account (klaude: its own CLAUDE_CONFIG_DIR)
-                env: { ...kindEnv(kind, config.agents), ...envFor(taskId) },
+                env: {
+                    ...kindEnv(kind, config.agents),
+                    ...envFor(taskId),
+                    ...mcpEnv(kind, model),
+                },
                 focus: false,
             })
         } catch (err) {
@@ -671,6 +720,7 @@ export function createWorkerService({
             {
                 name,
                 kind,
+                ...(model ? { model } : {}),
                 workspace_id: ws.workspaceId,
                 pane_id: ws.paneId,
                 session_id: session.session_id,
@@ -691,7 +741,10 @@ export function createWorkerService({
         return delivery === "confirmed" ? "ok" : delivery
     }
 
-    async function doStart(id, { kind, actor = "system" } = {}) {
+    async function doStart(
+        id,
+        { kind, model: modelOpt, actor = "system" } = {}
+    ) {
         const { task } = await store.getTask(id)
         if (
             !START_STATUSES.includes(task.status) ||
@@ -708,6 +761,7 @@ export function createWorkerService({
         if (!repos.length)
             throw conflict("no_repo", `T-${id} has no repos; set them first`)
         const k = await kindFor(task, kind)
+        const model = await modelFor(task, k, modelOpt)
 
         if (task.wants_asana && !(task.asana && task.asana.gid)) {
             try {
@@ -783,6 +837,7 @@ export function createWorkerService({
                     branch,
                     deliverables,
                     worker_kind: k,
+                    worker_model: model,
                     flags: { error: null },
                     // active BEFORE the kickoff goes out, so the worker can
                     // report review / ready_for_pr as soon as it starts
@@ -797,6 +852,7 @@ export function createWorkerService({
         try {
             launched = await launch(id, updated, {
                 kind: k,
+                model,
                 name,
                 prompt: kickoffPrompt({
                     task: updated,
@@ -849,9 +905,10 @@ export function createWorkerService({
     // ---- revive ------------------------------------------------------------
 
     function resumeArgs(kind, sessionId) {
-        return baseKind(kind) === "codex"
-            ? ["resume", sessionId]
-            : ["--resume", sessionId]
+        const base = baseKind(kind)
+        if (base === "codex") return ["resume", sessionId]
+        if (base === "opencode") return ["-s", sessionId]
+        return ["--resume", sessionId]
     }
 
     /**
@@ -908,6 +965,7 @@ export function createWorkerService({
             }
         }
         const kind = await kindFor(task, kindOverride)
+        const model = await modelFor(task, kind, opts.model)
         const history = [...((await sessions.history(id)) || [])].sort(
             (a, b) => b.id - a.id
         )
@@ -1044,6 +1102,7 @@ export function createWorkerService({
         try {
             launched = await launch(id, task, {
                 kind,
+                model,
                 name,
                 args: canResume ? resumeArgs(kind, last.session_id) : [],
                 prompt,
@@ -2301,7 +2360,7 @@ export function createWorkerService({
                         )
                     await store.updateTask(
                         id,
-                        { worker_kind: "codex" },
+                        { worker_kind: "codex", worker_model: null },
                         { actor, reason: "relaunch on codex" }
                     )
                     await clearNowIf(id, UNAVAILABLE_REASON, { error: null })
@@ -2335,13 +2394,20 @@ export function createWorkerService({
                             `T-${id} already has a live agent`
                         )
                     const kind = await kindFor(cur0, b.kind)
-                    if (kind !== cur0.worker_kind)
+                    const model = await modelFor(cur0, kind, b.model)
+                    if (
+                        kind !== cur0.worker_kind ||
+                        model !== (cur0.worker_model ?? null)
+                    )
                         await store.updateTask(
                             id,
-                            { worker_kind: kind },
-                            { actor, reason: `relaunch on ${kind}` }
+                            { worker_kind: kind, worker_model: model },
+                            {
+                                actor,
+                                reason: `relaunch on ${kind}${model ? ` (${model})` : ""}`,
+                            }
                         )
-                    const r = await doRevive(id, { kind, actor })
+                    const r = await doRevive(id, { kind, model, actor })
                     return {
                         session: r.session,
                         resumed: Boolean(r.resumed),

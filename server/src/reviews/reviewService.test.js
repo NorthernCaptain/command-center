@@ -214,6 +214,8 @@ describe("reviewModelArgs", () => {
             "-c",
             'model_reasoning_effort="medium"',
         ])
+        // opencode: no flag at all (the model is in its env config)
+        expect(reviewModelArgs("opencode", "carbon-high")).toEqual([])
         expect(reviewModelArgs("claude", "default")).toEqual([])
         expect(reviewModelArgs("codex", "opus-high")).toEqual([])
         expect(reviewModelArgs("claude", undefined)).toEqual([])
@@ -1119,6 +1121,47 @@ describe("agents", () => {
         expect(herdr.workspaceCreate.mock.calls[0][0].cwd).toBe(
             path.join(os.homedir(), "acme-reviews")
         )
+        await svc.stop()
+    })
+
+    test("opencode: standalone + auto, the model in the env config (default neon-high), review header", async () => {
+        const { svc, herdr, settingsRepo, reviews } = await started(
+            { mcpEnv: (kind, model) => ({ KIND: kind, MODEL: model }) },
+            [node(1), node(2), node(3)]
+        )
+        settingsRepo.values["reviews.agent_kind"] = "opencode"
+        // "default" has no CLI default for opencode: neon-high
+        const a = await svc.requestReview("mobile", 1)
+        await svc.idle()
+        expect(herdr.agentStart.mock.calls[0][0]).toMatchObject({
+            kind: "opencode",
+            args: [...MCP, "--standalone", "--auto"],
+        })
+        expect(herdr.workspaceCreate.mock.calls[0][0].env).toMatchObject({
+            REVIEW_ORCH_SKIP: "1",
+            CC_REVIEW_ID: String(a.id),
+            KIND: "opencode",
+            MODEL: "neon-high",
+        })
+        expect(reviews.getRun(a.id).agent_model).toBe("neon-high")
+        // a model of another kind (the kind changed): neon-high again
+        settingsRepo.values["reviews.agent_model"] = "opus-high"
+        const b = await svc.requestReview("mobile", 2)
+        await svc.idle()
+        expect(reviews.getRun(b.id).agent_model).toBe("neon-high")
+        // its own model
+        settingsRepo.values["reviews.agent_model"] = "hydrogen-medium"
+        const c = await svc.requestReview("mobile", 3)
+        await svc.idle()
+        expect(reviews.getRun(c.id).agent_model).toBe("hydrogen-medium")
+        expect(herdr.workspaceCreate.mock.calls[2][0].env.MODEL).toBe(
+            "hydrogen-medium"
+        )
+        expect(herdr.agentStart.mock.calls[2][0].args).toEqual([
+            ...MCP,
+            "--standalone",
+            "--auto",
+        ])
         await svc.stop()
     })
 

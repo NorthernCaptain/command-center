@@ -195,11 +195,14 @@ export function createApi({ fetch: fetchImpl, base = "" } = {}) {
 
         // --- phase 2: herdr workers ------------------------------------
         /** Launch the worker agent. 202 { session }; 409 branch_conflict. */
-        startTask: (id, { kind } = {}) =>
-            request("POST", `${t(id)}/start`, kind ? { kind } : {}),
+        startTask: (id, { kind, model } = {}) =>
+            request("POST", `${t(id)}/start`, {
+                ...(kind ? { kind } : {}),
+                ...(kind && model ? { model } : {}),
+            }),
         /**
          * Worker action: create-pr | address-feedback | clean | focus |
-         * send { text, quote? } | relaunch-codex | stop -> { ok, delivery? }
+         * send { text, quote? } | relaunch { kind?, model? } | relaunch-codex | stop -> { ok, delivery? }
          */
         taskAction: (id, name, body = {}) =>
             request("POST", `${t(id)}/actions/${enc(name)}`, body),

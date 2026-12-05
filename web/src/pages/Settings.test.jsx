@@ -188,6 +188,52 @@ describe("Settings (owner)", () => {
         expect(save).toBeDisabled()
     })
 
+    it("picks the default OpenCode model and saves it", async () => {
+        const f = setup({
+            "PATCH /api/settings": ({ body }) => ({
+                settings: { ...SETTINGS, ...body },
+            }),
+        })
+        renderWithApp(<Settings />)
+        await screen.findByDisplayValue("claude-sdk")
+        const model = screen.getByLabelText("OpenCode model")
+        // not in the stored settings: the built-in default
+        expect(model).toHaveValue("neon-high")
+        expect([...model.options].map((o) => o.textContent)).toEqual([
+            "Neon, medium",
+            "Neon, high",
+            "Carbon, medium",
+            "Carbon, high",
+            "Hydrogen, medium",
+            "Hydrogen, high",
+        ])
+        fireEvent.change(model, { target: { value: "carbon-high" } })
+        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        await screen.findByText("Settings saved")
+        expect(f.find("PATCH", "/api/settings")[0].body).toEqual({
+            "workers.opencode_model": "carbon-high",
+        })
+    })
+
+    it("opencode as the review agent: its models, default is neon-high", async () => {
+        setup()
+        renderWithApp(<Settings />, { features: { github: true } })
+        await screen.findByDisplayValue("claude-sdk")
+        fireEvent.change(screen.getByLabelText("Review agent"), {
+            target: { value: "opencode" },
+        })
+        const model = screen.getByLabelText("Review model")
+        expect([...model.options].map((o) => o.textContent)).toEqual([
+            "opencode default (Neon, high)",
+            "Neon, medium",
+            "Neon, high",
+            "Carbon, medium",
+            "Carbon, high",
+            "Hydrogen, medium",
+            "Hydrogen, high",
+        ])
+    })
+
     it("resets, sets fallback none and worker kind, and reports save errors", async () => {
         const f = setup({
             "PATCH /api/settings": reply(400, {

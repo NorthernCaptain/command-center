@@ -21,7 +21,7 @@ import {
     deliverableState,
     watchFor,
 } from "../lib/worker.js"
-import { AGENT_KIND_LABELS } from "../lib/constants.js"
+import { agentLabel } from "../lib/constants.js"
 
 export { groupRounds, roundSummary }
 
@@ -73,7 +73,9 @@ export function AgentPanel({ agent, outbox, task, onAction }) {
                     </dd>
                     <dt>kind</dt>
                     <dd>
-                        {AGENT_KIND_LABELS[agent.kind] || agent.kind || "—"}
+                        {agent.kind
+                            ? agentLabel(agent.kind, task && task.worker_model)
+                            : "—"}
                     </dd>
                     <dt>name</dt>
                     <dd>{agent.name ? <code>{agent.name}</code> : "—"}</dd>
@@ -98,7 +100,7 @@ export function AgentPanel({ agent, outbox, task, onAction }) {
                 <p className="muted">
                     No live agent.
                     {task && task.worker_kind
-                        ? ` Last worker: ${AGENT_KIND_LABELS[task.worker_kind] || task.worker_kind}.`
+                        ? ` Last worker: ${agentLabel(task.worker_kind, task.worker_model)}.`
                         : ""}
                 </p>
             )}

@@ -88,6 +88,41 @@ test("POST start -> 202 with the session; kind validated", async () => {
     expect(badId.status).toBe(400)
 })
 
+test("start and relaunch take an opencode model; unknown ids are 400", async () => {
+    const svc = fakeService()
+    const api = makeApp(svc)
+    const r = await api
+        .post("/api/tasks/1/start")
+        .send({ kind: "opencode", model: "carbon-high" })
+    expect(r.status).toBe(202)
+    expect(svc.startTask).toHaveBeenLastCalledWith(1, {
+        kind: "opencode",
+        model: "carbon-high",
+        actor: "me",
+    })
+    expect(
+        (
+            await api
+                .post("/api/tasks/1/start")
+                .send({ kind: "opencode", model: "google/gemini" })
+        ).status
+    ).toBe(400)
+    await api
+        .post("/api/tasks/1/actions/relaunch")
+        .send({ kind: "opencode", model: "neon-medium" })
+    expect(svc.action.mock.calls.at(-1)[2]).toEqual({
+        kind: "opencode",
+        model: "neon-medium",
+    })
+    expect(
+        (
+            await api
+                .post("/api/tasks/1/actions/relaunch")
+                .send({ model: "gpt-6" })
+        ).status
+    ).toBe(400)
+})
+
 test("start errors map to their status (409 branch_conflict)", async () => {
     const svc = fakeService()
     svc.startTask.mockRejectedValueOnce(

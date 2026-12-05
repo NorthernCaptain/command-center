@@ -4,7 +4,13 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import StartAgent, { defaultKindOf } from "./StartAgent.jsx"
+import StartAgent, {
+    AGENT_CHOICES,
+    choiceOf,
+    defaultKindOf,
+    opencodeModelOf,
+    parseChoice,
+} from "./StartAgent.jsx"
 import { sampleTask } from "../../test/helpers.js"
 
 const withRepo = (over = {}) =>
@@ -175,5 +181,222 @@ describe("StartAgent", () => {
         expect(
             screen.getByRole("button", { name: "Start with Claude" })
         ).toBeDisabled()
+    })
+})
+
+describe("opencode choices", () => {
+    it("choiceOf / parseChoice: a kind, or opencode with its model", () => {
+        expect(choiceOf("codex")).toBe("codex")
+        expect(choiceOf("opencode", "carbon-high")).toBe("opencode:carbon-high")
+        // no or unknown model: the default one
+        expect(choiceOf("opencode")).toBe("opencode:neon-high")
+        expect(choiceOf("opencode", "gpt-6")).toBe("opencode:neon-high")
+        expect(parseChoice("codex")).toEqual({ kind: "codex" })
+        expect(parseChoice("opencode:neon-medium")).toEqual({
+            kind: "opencode",
+            model: "neon-medium",
+        })
+        expect(AGENT_CHOICES).toEqual([
+            "claude",
+            "klaude",
+            "codex",
+            "opencode:neon-medium",
+            "opencode:neon-high",
+            "opencode:carbon-medium",
+            "opencode:carbon-high",
+            "opencode:hydrogen-medium",
+            "opencode:hydrogen-high",
+        ])
+    })
+
+    it("opencodeModelOf reads flat or nested settings", () => {
+        expect(
+            opencodeModelOf({ "workers.opencode_model": "carbon-high" })
+        ).toBe("carbon-high")
+        expect(
+            opencodeModelOf({ workers: { opencode_model: "carbon-high" } })
+        ).toBe("carbon-high")
+        expect(opencodeModelOf({})).toBeNull()
+        expect(opencodeModelOf(null)).toBeNull()
+    })
+
+    it("one entry per model, labelled with the kind", () => {
+        render(
+            <StartAgent
+                task={withRepo({ worker_kind: "claude" })}
+                onStart={jest.fn()}
+                api={settingsApi({})}
+            />
+        )
+        const labels = [...screen.getByLabelText("Agent kind").options].map(
+            (o) => o.textContent
+        )
+        expect(labels).toEqual([
+            "Claude",
+            "Klaude",
+            "Codex",
+            "OpenCode · Neon, medium",
+            "OpenCode · Neon, high",
+            "OpenCode · Carbon, medium",
+            "OpenCode · Carbon, high",
+            "OpenCode · Hydrogen, medium",
+            "OpenCode · Hydrogen, high",
+        ])
+    })
+
+    it("an opencode task starts on its own model and passes it on", async () => {
+        const onStart = jest.fn(async () => {})
+        render(
+            <StartAgent
+                task={withRepo({
+                    worker_kind: "opencode",
+                    worker_model: "carbon-medium",
+                })}
+                onStart={onStart}
+                api={settingsApi({})}
+            />
+        )
+        expect(screen.getByLabelText("Agent kind")).toHaveValue(
+            "opencode:carbon-medium"
+        )
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Start with OpenCode · Carbon, medium",
+            })
+        )
+        await waitFor(() =>
+            expect(onStart).toHaveBeenCalledWith(
+                "opencode",
+                null,
+                "carbon-medium"
+            )
+        )
+    })
+
+    it("the settings default kind + opencode model; the user can pick another model", async () => {
+        const api = settingsApi({
+            "workers.default_kind": "opencode",
+            "workers.opencode_model": "hydrogen-high",
+        })
+        const onStart = jest.fn(async () => {})
+        render(<StartAgent task={withRepo()} onStart={onStart} api={api} />)
+        await waitFor(() =>
+            expect(screen.getByLabelText("Agent kind")).toHaveValue(
+                "opencode:hydrogen-high"
+            )
+        )
+        fireEvent.change(screen.getByLabelText("Agent kind"), {
+            target: { value: "opencode:neon-medium" },
+        })
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Start with OpenCode · Neon, medium",
+            })
+        )
+        await waitFor(() =>
+            expect(onStart).toHaveBeenCalledWith(
+                "opencode",
+                null,
+                "neon-medium"
+            )
+        )
+    })
+    it("an opencode task without a model takes the setting's model, not another kind", async () => {
+        const api = settingsApi({
+            "workers.default_kind": "claude",
+            "workers.opencode_model": "carbon-high",
+        })
+        const onStart = jest.fn(async () => {})
+        render(
+            <StartAgent
+                task={withRepo({ worker_kind: "opencode", worker_model: null })}
+                onStart={onStart}
+                api={api}
+            />
+        )
+        await waitFor(() =>
+            expect(screen.getByLabelText("Agent kind")).toHaveValue(
+                "opencode:carbon-high"
+            )
+        )
+        expect(api.getSettings).toHaveBeenCalled()
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Start with OpenCode · Carbon, high",
+            })
+        )
+        await waitFor(() =>
+            expect(onStart).toHaveBeenCalledWith(
+                "opencode",
+                null,
+                "carbon-high"
+            )
+        )
+    })
+
+    it("an opencode task without a model keeps opencode when settings fail, and leaves the model to the server", async () => {
+        const api = {
+            getSettings: jest.fn(async () => Promise.reject(new Error("down"))),
+        }
+        const onStart = jest.fn(async () => {})
+        render(
+            <StartAgent
+                task={withRepo({ worker_kind: "opencode" })}
+                onStart={onStart}
+                api={api}
+            />
+        )
+        await waitFor(() => expect(api.getSettings).toHaveBeenCalled())
+        expect(screen.getByLabelText("Agent kind")).toHaveValue(
+            "opencode:neon-high"
+        )
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Start with OpenCode · Neon, high",
+            })
+        )
+        await waitFor(() =>
+            expect(onStart).toHaveBeenCalledWith("opencode", null)
+        )
+    })
+
+    it("Start before the settings answer sends no model (the server applies its setting)", async () => {
+        const api = { getSettings: jest.fn(() => new Promise(() => {})) }
+        const onStart = jest.fn(async () => {})
+        render(
+            <StartAgent
+                task={withRepo({ worker_kind: "opencode" })}
+                onStart={onStart}
+                api={api}
+            />
+        )
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Start with OpenCode · Neon, high",
+            })
+        )
+        await waitFor(() =>
+            expect(onStart).toHaveBeenCalledWith("opencode", null)
+        )
+    })
+
+    it("settings with the opencode kind but no model leave the model to the server", async () => {
+        const api = settingsApi({ "workers.default_kind": "opencode" })
+        const onStart = jest.fn(async () => {})
+        render(<StartAgent task={withRepo()} onStart={onStart} api={api} />)
+        await waitFor(() => expect(api.getSettings).toHaveBeenCalled())
+        await waitFor(() =>
+            expect(screen.getByLabelText("Agent kind")).toHaveValue(
+                "opencode:neon-high"
+            )
+        )
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Start with OpenCode · Neon, high",
+            })
+        )
+        await waitFor(() =>
+            expect(onStart).toHaveBeenCalledWith("opencode", null)
+        )
     })
 })

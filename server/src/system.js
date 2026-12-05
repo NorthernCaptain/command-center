@@ -68,7 +68,11 @@ import {
 } from "./mcp/index.js"
 import { createGithub } from "./github/index.js"
 import { createReviews } from "./reviews/index.js"
-import { mcpLaunchArgs, REVIEW_HEADER_ENV } from "./workers/mcpArgs.js"
+import {
+    launchEnv,
+    mcpLaunchArgs,
+    REVIEW_HEADER_ENV,
+} from "./workers/mcpArgs.js"
 import { kindEnv } from "./contracts/agentKinds.js"
 import { createPhase3 } from "./phase3/index.js"
 import { startListeners } from "./http/server.js"
@@ -412,6 +416,12 @@ export function createSystem({ config, overrides = {} }) {
             mcpLaunchArgs(kind, {
                 url: `http://127.0.0.1:${localPort}/mcp`,
                 headerEnv: REVIEW_HEADER_ENV,
+            }),
+        mcpEnv: (kind, model) =>
+            launchEnv(kind, {
+                url: `http://127.0.0.1:${localPort}/mcp`,
+                headerEnv: REVIEW_HEADER_ENV,
+                model,
             }),
         ...(overrides.reviewsFs ? { fs: overrides.reviewsFs } : {}),
     })

@@ -42,11 +42,10 @@ import {
     FeedbackPanel,
     ReviewsPanel,
 } from "../components/WorkerPanels.jsx"
-import { WORKER_KIND_LABELS } from "../components/StartAgent.jsx"
 import { useApp } from "../components/AppContext.jsx"
 import { useToast } from "../components/Toasts.jsx"
 import { api, errorMessage } from "../lib/api.js"
-import { taskKey } from "../lib/constants.js"
+import { agentLabel, taskKey } from "../lib/constants.js"
 import { doneMessage } from "../lib/done.js"
 import { upsertById, upsertComment, upsertJob, useTask } from "../lib/hooks.js"
 import {
@@ -418,7 +417,7 @@ export default function TaskPage({ id }) {
     }
 
     // --- worker agent / PRs (phase 2) ---------------------------------------
-    async function startAgent(kind, repo) {
+    async function startAgent(kind, repo, model) {
         try {
             // a task without repos gets the picked one as its main repo;
             // the saved task is applied at once, so a failed start leaves
@@ -435,8 +434,8 @@ export default function TaskPage({ id }) {
                     revision: (res && res.revision) || prev.revision,
                 }))
             }
-            await api.startTask(id, { kind })
-            toast.info(`Starting ${WORKER_KIND_LABELS[kind] || kind}…`)
+            await api.startTask(id, { kind, ...(model ? { model } : {}) })
+            toast.info(`Starting ${agentLabel(kind, model)}…`)
             reload()
         } catch (err) {
             toast.error(workerError(err))

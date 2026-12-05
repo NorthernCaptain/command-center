@@ -40,7 +40,7 @@ brief that names the repos, branch and slug. The worker follows the tree
 comments automatically (fix, test, commit, push, reply on GitHub), records
 how each one was handled, and closes the task and its Asana task when the
 PRs merge. Workers and the center agent run on Claude by default and can
-be switched to Codex at any time.
+be switched to Codex (or OpenCode on Gemini 4) at any time.
 
 **Build order:** phase 1 is the UI server + center agent. herdr integration
 is phase 2.
@@ -61,7 +61,7 @@ One-time setup for herdr workers (phase 2), after the server has started once
 
 ```bash
 install/register-mcp.sh --dry-run      # shows what it would change
-install/register-mcp.sh                # command-center MCP + skill for Claude and Codex
+install/register-mcp.sh                # command-center MCP + skill for Claude and Codex, skill for OpenCode
 install/install-herdr-plugin.sh        # optional: herdr "Quick capture" action
 ```
 

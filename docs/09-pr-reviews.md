@@ -100,7 +100,8 @@ From GitHub (source of truth), per PR:
 - Agent kind: `reviews.agent_kind` (default `claude`): `claude`,
   `klaude` (the second Claude account, docs/04: herdr's claude kind with
   config `agents.klaude.env`; its own usage limit, so it can be the
-  fallback of `claude`) or `codex`.
+  fallback of `claude`), `codex` or `opencode` (Gemini 4 through the
+  opencode account, docs/04).
 - Model and effort (Settings, per kind): `reviews.agent_model` for the
   review agent, `reviews.fallback_model` for the fallback (default
   `default`: the CLI's own configuration). Claude: `opus-medium`,
@@ -109,6 +110,11 @@ From GitHub (source of truth), per PR:
   Codex: `terra-medium`, `terra-high`, `terra-xhigh` (`-m gpt-6.1-terra
   -c model_reasoning_effort="<e>"`). The list is `REVIEW_MODELS` in
   `server/src/contracts/reviews.js` (the web client imports it too).
+  OpenCode: `neon-medium`, `neon-high`, `carbon-medium`, `carbon-high`,
+  `hydrogen-medium`, `hydrogen-high` (provider `opencode/`). It has no model
+  flag and no CLI default: the model is set in the inline config of the
+  agent's env, and `default` means `neon-high` (stored as `agent_model`),
+  so a review agent never runs on another provider.
   A run takes the model set for the kind it starts on (stored as
   `agent_model`; a model of another kind falls back to `default`), and the
   dashboard shows it, e.g. "codex (Terra, high)". Usage limits stay per
@@ -126,6 +132,10 @@ From GitHub (source of truth), per PR:
   sandboxed (writes only in the reviews folder). The prompt says to clone
   over SSH (`gh repo clone` or `git clone git@github.com:…`) and use gh
   for GitHub: plain git over HTTPS has no valid credential there.
+  An opencode agent starts with `--standalone --auto` (standalone: the
+  env above and the inline config with its model and the MCP server, header
+  `X-CC-Review: {env:CC_REVIEW_ID}`, only reach it that way). Usage limits
+  of opencode agents are not detected.
 - Prompt (`reviewPrompt`): the PR, the checkout folder to use
   (`<reviews dir>/<repo>-pr-<number>-r<run id>`; every file of the review
   stays in it), follow AGENTS.md, do the review itself and never call the

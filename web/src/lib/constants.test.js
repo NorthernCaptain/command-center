@@ -4,6 +4,8 @@
  */
 
 import {
+    SETTINGS_DEFAULTS,
+    agentLabel,
     allowedStatuses,
     canTransition,
     isOpenStatus,
@@ -21,5 +23,22 @@ describe("constants", () => {
         expect(isOpenStatus("cancelled")).toBe(false)
         expect(isOpenStatus("active")).toBe(true)
         expect(taskKey(7)).toBe("T-7")
+    })
+})
+
+describe("agentLabel", () => {
+    it("a kind, or an opencode agent with its model", () => {
+        expect(agentLabel("claude")).toBe("Claude")
+        expect(agentLabel("claude", "neon-high")).toBe("Claude")
+        expect(agentLabel("opencode", "carbon-medium")).toBe(
+            "OpenCode · Carbon, medium"
+        )
+        expect(agentLabel("opencode")).toBe("OpenCode")
+        expect(agentLabel("opencode", "nope")).toBe("OpenCode")
+        expect(agentLabel("other")).toBe("other")
+    })
+
+    it("the opencode model default matches the server's", () => {
+        expect(SETTINGS_DEFAULTS["workers.opencode_model"]).toBe("neon-high")
     })
 })

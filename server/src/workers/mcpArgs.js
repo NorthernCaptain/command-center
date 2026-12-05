@@ -3,7 +3,7 @@
  * MIT license.
  */
 
-import { baseKind } from "../contracts/agentKinds.js"
+import { baseKind, opencodeSelector } from "../contracts/agentKinds.js"
 
 // Launch flags that give a worker the command-center MCP server directly,
 // so a worker never depends on a global registration (~/.claude.json,
@@ -20,6 +20,13 @@ import { baseKind } from "../contracts/agentKinds.js"
 //   bearer_token_env_var = CC_TOKEN, env_http_headers X-CC-Task =
 //   CC_TASK_ID), merged over any global entry. A PR review agent sends
 //   X-CC-Review = CC_REVIEW_ID instead (headerEnv).
+// - opencode: no flags at all; the TUI has no --model and reads its inline
+//   config from the env OPENCODE_CONFIG_CONTENT (launchEnv below: the model
+//   and mcp.servers.command-center with `{env:CC_TOKEN}` headers, which
+//   opencode substitutes itself, so no secret is in the config text). That
+//   env only reaches the agent when it runs `--standalone` (a private
+//   server in the pane's process; the shared background service never sees
+//   the pane's env).
 
 import { fileURLToPath } from "node:url"
 
@@ -35,12 +42,17 @@ export const tomlString = (s) => JSON.stringify(String(s))
 /**
  * Launch flags that keep an agent from stopping at a startup dialog before
  * it takes its prompt: codex shows an "Update available" notice (enter /
- * esc) that blocks the start or swallows the first prompt.
+ * esc) that blocks the start or swallows the first prompt. opencode needs
+ * --standalone (its own server, so it sees the pane's env: CC_TOKEN, the
+ * task id, the inline config and herdr's state plugin) and --auto (approves
+ * the permissions not explicitly denied: the equivalent of the auto mode
+ * the Claude workers run in).
  */
 export function quietLaunchArgs(kind) {
-    return baseKind(kind) === "codex"
-        ? ["-c", "check_for_update_on_startup=false"]
-        : []
+    const base = baseKind(kind)
+    if (base === "codex") return ["-c", "check_for_update_on_startup=false"]
+    if (base === "opencode") return ["--standalone", "--auto"]
+    return []
 }
 
 /** Caller headers a task worker sends: header -> env var. */
@@ -88,4 +100,46 @@ export function mcpLaunchArgs(
         ]
     }
     return []
+}
+
+/**
+ * Env of an agent's workspace that its CLI needs instead of launch args:
+ * opencode's inline config and update switch; {} for any other kind.
+ * @param {string} kind
+ * @param {{ url?: string, headerEnv?: object, model?: string }} opts
+ *        url: the MCP server (none: the config has the model only);
+ *        model: an OPENCODE_MODELS id (unknown / empty: the default one, an
+ *        opencode agent always gets an explicit `opencode/` model)
+ * @returns {Object<string, string>}
+ */
+export function launchEnv(
+    kind,
+    { url, headerEnv = TASK_HEADER_ENV, model } = {}
+) {
+    if (baseKind(kind) !== "opencode") return {}
+    const config = { model: opencodeSelector(model) }
+    if (url) {
+        config.mcp = {
+            servers: {
+                [MCP_SERVER_NAME]: {
+                    type: "remote",
+                    url,
+                    oauth: false,
+                    headers: {
+                        Authorization: "Bearer {env:CC_TOKEN}",
+                        ...Object.fromEntries(
+                            Object.entries(headerEnv).map(([h, env]) => [
+                                h,
+                                `{env:${env}}`,
+                            ])
+                        ),
+                    },
+                },
+            },
+        }
+    }
+    return {
+        OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+        OPENCODE_DISABLE_AUTOUPDATE: "1",
+    }
 }

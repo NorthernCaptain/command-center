@@ -254,6 +254,27 @@ describe("TaskHeader worker actions", () => {
         )
     })
 
+    it("Relaunch on an opencode model sends kind and model", async () => {
+        const h = renderHeader(
+            sampleTask({
+                status: "pr_open",
+                worker_kind: "opencode",
+                worker_model: "carbon-high",
+            })
+        )
+        fireEvent.click(
+            await screen.findByRole("button", {
+                name: "Relaunch with OpenCode · Carbon, high",
+            })
+        )
+        await waitFor(() =>
+            expect(h.onAction).toHaveBeenCalledWith("relaunch", {
+                kind: "opencode",
+                model: "carbon-high",
+            })
+        )
+    })
+
     it("Accept replaces Done for review tasks", async () => {
         const h = renderHeader(sampleTask({ status: "review" }))
         expect(screen.queryByRole("button", { name: "✓ Done" })).toBeNull()

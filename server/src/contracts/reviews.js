@@ -8,6 +8,8 @@
 // shared by the service and its repo, and the review agent models (shared
 // with the web client).
 
+import { DEFAULT_OPENCODE_MODEL, OPENCODE_MODELS } from "./agentKinds.js"
+
 /**
  * approved / changes_requested: the GitHub review is submitted. unchanged
  * (re-review): nothing since our change request changes it (no fix, only
@@ -78,6 +80,8 @@ export const REVIEW_MODELS = {
             label: "Terra, xhigh",
         },
     ],
+    // billed through the opencode account; always an explicit model
+    opencode: OPENCODE_MODELS,
 }
 export const DEFAULT_REVIEW_MODEL = "default"
 export const REVIEW_MODEL_IDS = [
@@ -92,4 +96,14 @@ export const REVIEW_MODEL_IDS = [
 /** The review model `id` of agent `kind`, or null (default / another kind's). */
 export function reviewModel(kind, id) {
     return (REVIEW_MODELS[kind] || []).find((m) => m.id === id) || null
+}
+
+/**
+ * The review model id a run of `kind` stores for the chosen `id`: the id
+ * itself when it is one of the kind's, else "default". opencode has no CLI
+ * default (that could be another provider): its "default" is neon-high.
+ */
+export function effectiveReviewModel(kind, id) {
+    if (reviewModel(kind, id)) return id
+    return kind === "opencode" ? DEFAULT_OPENCODE_MODEL : DEFAULT_REVIEW_MODEL
 }

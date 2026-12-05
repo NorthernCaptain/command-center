@@ -2063,6 +2063,39 @@ describe("owner: settings and devices", () => {
         expect(h.settingsRepo.get("reviews.fallback_model")).toBe("terra-xhigh")
     })
 
+    test("workers.opencode_model: an opencode model id, else refused", async () => {
+        const res = await patch({
+            "workers.default_kind": "opencode",
+            "workers.opencode_model": "carbon-medium",
+        })
+        expect(res.status).toBe(200)
+        expect(h.settingsRepo.get("workers.default_kind")).toBe("opencode")
+        expect(h.settingsRepo.get("workers.opencode_model")).toBe(
+            "carbon-medium"
+        )
+        for (const bad of [
+            "default",
+            "opencode/gemini-4-neon#high",
+            "",
+            null,
+        ]) {
+            const r = await patch({ "workers.opencode_model": bad })
+            expect(r.status).toBe(400)
+        }
+        expect(h.settingsRepo.get("workers.opencode_model")).toBe(
+            "carbon-medium"
+        )
+    })
+
+    test("opencode review models are accepted", async () => {
+        const res = await patch({
+            "reviews.agent_kind": "opencode",
+            "reviews.agent_model": "hydrogen-high",
+        })
+        expect(res.status).toBe(200)
+        expect(h.settingsRepo.get("reviews.agent_model")).toBe("hydrogen-high")
+    })
+
     test("center.models merges per provider", async () => {
         h.settingsRepo.set("center.models", {
             codex: { light: "a", heavy: "b" },

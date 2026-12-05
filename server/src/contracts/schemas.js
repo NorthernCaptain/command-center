@@ -7,7 +7,7 @@
 // schemas. See docs/implementation/contracts.md for the semantics.
 
 import { z } from "zod"
-import { AGENT_KINDS } from "./agentKinds.js"
+import { AGENT_KINDS, OPENCODE_MODEL_IDS } from "./agentKinds.js"
 
 export const STATUSES = [
     "inbox",
@@ -165,6 +165,8 @@ export const TaskSchema = z.object({
     wants_asana: z.boolean().default(false),
     wants_agent: z.boolean().default(false),
     worker_kind: z.enum(WORKER_KINDS).nullable().default(null),
+    // the opencode model (OPENCODE_MODELS id) of an opencode worker, else null
+    worker_model: z.enum(OPENCODE_MODEL_IDS).nullable().default(null),
     links: z.array(LinkSchema).default([]),
     flags: z
         .object({

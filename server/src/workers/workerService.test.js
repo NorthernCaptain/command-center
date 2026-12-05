@@ -4153,3 +4153,214 @@ describe("agents restarted by hand (no herdr name)", () => {
         expect(env.store.task(1).flags).toMatchObject({ now: false })
     })
 })
+
+describe("opencode workers", () => {
+    const CONFIG = (env, call = 0) =>
+        JSON.parse(
+            env.herdr.workspaceCreate.mock.calls[call][0].env
+                .OPENCODE_CONFIG_CONTENT
+        )
+    const withSetting = (value) => ({
+        settingsRepo: {
+            get: jest.fn(async (key) =>
+                key === "workers.opencode_model" ? value : null
+            ),
+        },
+    })
+
+    test("start: standalone + auto, model and MCP in the workspace env, default neon-high", async () => {
+        const env = setup({ mcpHeadersHelper: "/repo/install/mcp-headers.sh" })
+        await started(env, { worker_kind: "opencode" })
+        const ws = env.herdr.workspaceCreate.mock.calls[0][0]
+        expect(ws.env).toMatchObject({
+            CC_TASK_ID: "1",
+            CC_TOKEN: "tok",
+            OPENCODE_DISABLE_AUTOUPDATE: "1",
+        })
+        expect(CONFIG(env)).toEqual({
+            model: "opencode/gemini-4-neon#high",
+            mcp: {
+                servers: {
+                    "command-center": {
+                        type: "remote",
+                        url: "http://127.0.0.1:7788/mcp",
+                        oauth: false,
+                        headers: {
+                            Authorization: "Bearer {env:CC_TOKEN}",
+                            "X-CC-Task": "{env:CC_TASK_ID}",
+                        },
+                    },
+                },
+            },
+        })
+        const start = env.herdr.agentStart.mock.calls[0][0]
+        expect(start.kind).toBe("opencode")
+        expect(start.args).toEqual(["--standalone", "--auto"])
+        // no secret on the command line or in the config text
+        expect(start.args.join(" ")).not.toMatch(/tok/)
+        expect(ws.env.OPENCODE_CONFIG_CONTENT).not.toMatch(/tok/)
+        expect(env.store.task(1)).toMatchObject({
+            worker_kind: "opencode",
+            worker_model: "neon-high",
+        })
+        const ev = env.store.events.find((e) => e.type === "agent_started")
+        expect(ev.data).toMatchObject({ kind: "opencode", model: "neon-high" })
+    })
+
+    test("without the MCP flags the config has the model only", async () => {
+        const env = setup() // mcpHeadersHelper: false
+        await started(env, { worker_kind: "opencode" })
+        expect(CONFIG(env)).toEqual({ model: "opencode/gemini-4-neon#high" })
+    })
+
+    test("model: argument > task > setting > neon-high", async () => {
+        const a = setup(withSetting("carbon-medium"))
+        a.store.seed(makeTask(1, { worker_model: "hydrogen-high" }))
+        await a.svc.startTask(1, { kind: "opencode", model: "carbon-high" })
+        expect(CONFIG(a).model).toBe("opencode/gemini-4-carbon#high")
+        expect(a.store.task(1).worker_model).toBe("carbon-high")
+
+        const b = setup(withSetting("carbon-medium"))
+        await started(b, {
+            worker_kind: "opencode",
+            worker_model: "hydrogen-high",
+        })
+        expect(CONFIG(b).model).toBe("opencode/gemini-4-hydrogen#high")
+
+        const c = setup(withSetting("carbon-medium"))
+        await started(c, { worker_kind: "opencode" })
+        expect(CONFIG(c).model).toBe("opencode/gemini-4-carbon#medium")
+        expect(c.store.task(1).worker_model).toBe("carbon-medium")
+
+        // an unknown stored value or setting, or a setting that fails: default
+        const d = setup(withSetting("gpt-6"))
+        await started(d, { worker_kind: "opencode", worker_model: "nope" })
+        expect(CONFIG(d).model).toBe("opencode/gemini-4-neon#high")
+        const e = setup({
+            settingsRepo: {
+                get: jest.fn(async (key) => {
+                    if (key === "workers.opencode_model") throw new Error("db")
+                    return null
+                }),
+            },
+        })
+        await started(e, { worker_kind: "opencode" })
+        expect(CONFIG(e).model).toBe("opencode/gemini-4-neon#high")
+    })
+
+    test("the default kind setting can be opencode", async () => {
+        const env = setup({
+            settingsRepo: {
+                get: jest.fn(async (key) =>
+                    key === "workers.default_kind" ? "opencode" : null
+                ),
+            },
+        })
+        await started(env)
+        expect(env.herdr.agentStart.mock.calls[0][0].kind).toBe("opencode")
+        expect(env.store.task(1).worker_model).toBe("neon-high")
+    })
+
+    test("an invalid explicit model is a 400 and starts nothing", async () => {
+        const env = setup()
+        env.store.seed(makeTask(1))
+        await expect(
+            env.svc.startTask(1, { kind: "opencode", model: "google/gemini" })
+        ).rejects.toMatchObject({ status: 400 })
+        expect(env.herdr.workspaceCreate).not.toHaveBeenCalled()
+        expect(env.store.task(1).worker_kind).toBeNull()
+    })
+
+    test("a model with another kind is ignored: no model, no opencode env", async () => {
+        const env = setup()
+        env.store.seed(makeTask(1))
+        await env.svc.startTask(1, { kind: "claude", model: "carbon-high" })
+        const { env: wsEnv } = env.herdr.workspaceCreate.mock.calls[0][0]
+        expect(wsEnv.OPENCODE_CONFIG_CONTENT).toBeUndefined()
+        expect(env.store.task(1).worker_model).toBeNull()
+    })
+
+    test("revive resumes with -s <session> and the task's model in a new workspace", async () => {
+        const env = setup()
+        await started(env, {
+            worker_kind: "opencode",
+            worker_model: "carbon-high",
+        })
+        env.herdr.agents.delete(NAME)
+        await env.svc.action(1, "stop")
+        await env.svc.revive(1)
+        expect(env.herdr.workspaceCreate).toHaveBeenCalledTimes(2)
+        expect(CONFIG(env, 1).model).toBe("opencode/gemini-4-carbon#high")
+        expect(env.herdr.agentStart.mock.calls.at(-1)[0]).toMatchObject({
+            kind: "opencode",
+            args: ["--standalone", "--auto", "-s", `sess-${NAME}-p1`],
+        })
+    })
+
+    test("relaunch picks another model, resuming the opencode session", async () => {
+        const env = setup()
+        await started(env, { worker_kind: "opencode" })
+        env.store.tasks.get(1).status = "pr_open"
+        await env.svc.action(1, "stop")
+        env.herdr.agents.clear()
+        const r = await env.svc.action(1, "relaunch", {
+            kind: "opencode",
+            model: "hydrogen-medium",
+        })
+        expect(r.session).toMatchObject({ kind: "opencode" })
+        expect(r.resumed).toBe(true)
+        expect(CONFIG(env, 1).model).toBe("opencode/gemini-4-hydrogen#medium")
+        expect(env.store.task(1)).toMatchObject({
+            worker_kind: "opencode",
+            worker_model: "hydrogen-medium",
+        })
+        const upd = env.store.updateTask.mock.calls.at(-1)
+        expect(upd[2].reason).toBe("relaunch on opencode (hydrogen-medium)")
+        // same kind and model again: no task update
+        await env.svc.action(1, "stop")
+        env.herdr.agents.clear()
+        env.store.updateTask.mockClear()
+        await env.svc.action(1, "relaunch", { model: "hydrogen-medium" })
+        expect(
+            env.store.updateTask.mock.calls.filter((c) => c[1].worker_model)
+        ).toHaveLength(0)
+    })
+
+    test("relaunch with an invalid model is a 400", async () => {
+        const env = setup()
+        await started(env, { worker_kind: "opencode" })
+        await env.svc.action(1, "stop")
+        env.herdr.agents.clear()
+        await expect(
+            env.svc.action(1, "relaunch", { kind: "opencode", model: "x" })
+        ).rejects.toMatchObject({ status: 400 })
+    })
+
+    test("leaving opencode clears the model (relaunch on codex / claude)", async () => {
+        const env = setup()
+        await started(env, { worker_kind: "opencode" })
+        await env.svc.action(1, "stop")
+        env.herdr.agents.clear()
+        await env.svc.action(1, "relaunch", { kind: "claude" })
+        expect(env.store.task(1)).toMatchObject({
+            worker_kind: "claude",
+            worker_model: null,
+        })
+        env.store.tasks.get(1).worker_model = "carbon-high"
+        env.store.tasks.get(1).flags.error = "Claude unavailable: limit"
+        await env.svc.action(1, "relaunch-codex")
+        expect(env.store.task(1)).toMatchObject({
+            worker_kind: "codex",
+            worker_model: null,
+        })
+    })
+
+    test("opencode agents are not checked for usage limits", async () => {
+        const env = setup()
+        await started(env, { worker_kind: "opencode" })
+        env.herdr.agentRead.mockClear()
+        env.events.emit("status", { paneId: "p1", status: "idle" })
+        await env.svc.idle()
+        expect(env.herdr.agentRead).not.toHaveBeenCalled()
+    })
+})

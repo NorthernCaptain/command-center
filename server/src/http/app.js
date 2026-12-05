@@ -33,6 +33,7 @@ import {
     TaskPatchSchema,
     WORKER_KINDS,
 } from "../contracts/schemas.js"
+import { OPENCODE_MODEL_IDS } from "../contracts/agentKinds.js"
 import { REVIEW_MODEL_IDS } from "../contracts/reviews.js"
 import {
     AppError,
@@ -96,6 +97,7 @@ export const SETTINGS_SCHEMAS = {
     "center.auto_fallback": z.boolean(),
     "center.models": z.partialRecord(z.enum(PROVIDERS), ModelPairSchema),
     "workers.default_kind": z.enum(WORKER_KINDS),
+    "workers.opencode_model": z.enum(OPENCODE_MODEL_IDS),
     "workers.auto_clean_on_done": z.boolean(),
     // phase 2/3
     "github.poll_minutes": z.number().int().min(5).max(1440),

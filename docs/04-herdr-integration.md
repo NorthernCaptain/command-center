@@ -195,6 +195,8 @@ herdr workspace create --cwd ~/work/tree --label "T-123 …" --env … --no-focu
 herdr agent start t123-upload-retry --kind claude --pane <pane> -- --resume <session_id>
 # Codex worker (spike: confirm the exact resume form through herdr)
 herdr agent start t123-upload-retry --kind codex  --pane <pane> -- resume <session_id>
+# opencode worker (always standalone and auto, see "OpenCode workers")
+herdr agent start t123-upload-retry --kind opencode --pane <pane> -- --standalone --auto -s <session_id>
 herdr agent prompt t123-upload-retry "Resuming T-123. cd back into aws-lambda--t123-fix-upload-retry--k7q2, then: <action>"
 ```
 
@@ -228,11 +230,11 @@ Three guards prevent that:
   wait. Once only one agent is left, the next resync logs
   `agent_duplicate_resolved` and sends what waited.
 
-## Worker kind: Claude, Klaude or Codex
+## Worker kind: Claude, Klaude, Codex or OpenCode
 
 Default worker is **Claude**. I can switch to **Codex** at any time, for
-example when Claude credits run out, or to **Klaude**: Claude Code signed
-in with a second account.
+example when Claude credits run out, to **Klaude**: Claude Code signed
+in with a second account, or to **OpenCode** (Gemini 4, see below).
 
 - **Klaude** is a kind of its own (task `worker_kind`, sessions, review
   agents, usage limits per kind), run as herdr's `claude` kind (the same
@@ -243,7 +245,7 @@ in with a second account.
   session lives in that account's config dir), and a running agent of
   the other account is never adopted.
 - **Global default** in Settings (`workers.default_kind = claude | klaude |
-  codex`)
+  codex | opencode`)
   and a **per-task override** on the task page. It applies to the next
   launch or revive. A running agent is never swapped mid-session.
 - The service tells me when a Claude worker hits usage limits. herdr's
@@ -261,7 +263,71 @@ in with a second account.
   - The protocol skill is installed for Codex too (the review orchestrator
     already ships a Codex skill the same way). Fallback: the `cc` CLI.
   - The review orchestrator already works with Codex agents.
-- The kickoff and feedback prompts are the same text for both kinds.
+- The kickoff and feedback prompts are the same text for every kind.
+
+### OpenCode workers
+
+**OpenCode** is the opencode CLI on Google's Gemini 4 models, billed
+through the opencode account: the provider is always `opencode/`, never
+`google/`, and no Gemini API key is used. It works for task workers and
+for PR review agents (docs/09). Needs opencode installed and signed in, and
+`herdr integration install opencode` run once (the herdr plugin in
+`~/.config/opencode/plugins` reports the session id and the idle / working
+state, as for Claude and Codex).
+
+- **Models:** pick one of three models with two efforts each. The id is
+  stored as task `worker_model`, setting `workers.opencode_model` and the
+  review model settings.
+
+  | id | model selector | label |
+  |---|---|---|
+  | `neon-medium` | `opencode/gemini-4-neon#medium` | Neon, medium |
+  | `neon-high` | `opencode/gemini-4-neon#high` | Neon, high |
+  | `carbon-medium` | `opencode/gemini-4-carbon#medium` | Carbon, medium |
+  | `carbon-high` | `opencode/gemini-4-carbon#high` | Carbon, high |
+  | `hydrogen-medium` | `opencode/gemini-4-hydrogen#medium` | Hydrogen, medium |
+  | `hydrogen-high` | `opencode/gemini-4-hydrogen#high` | Hydrogen, high |
+
+  The list is `OPENCODE_MODELS` in `server/src/contracts/agentKinds.js`
+  (the web client imports it too). Start and Relaunch show one entry per
+  model ("OpenCode · Neon, high"); the task page shows the model.
+- **Model choice:** Start / Relaunch `{ kind, model }`, else the task's
+  `worker_model`, else the `workers.opencode_model` setting, else
+  `neon-high`. An unknown model is refused (400). An opencode agent always
+  gets an explicit `opencode/…` model, so it can never fall back to another
+  provider or key. The model is stored on the task when Start or Relaunch
+  sets it, and cleared when the task moves to another kind.
+- **No model flag:** the opencode TUI has none. The model travels in the
+  inline config, env `OPENCODE_CONFIG_CONTENT` of the agent's workspace
+  (set at workspace creation, the only place an agent's env is set; every
+  start path creates a new workspace, so each gets it):
+
+  ```json
+  {"model":"opencode/gemini-4-neon#high","mcp":{"servers":{"command-center":{"type":"remote","url":"http://127.0.0.1:7788/mcp","oauth":false,"headers":{"Authorization":"Bearer {env:CC_TOKEN}","X-CC-Task":"{env:CC_TASK_ID}"}}}}}
+  ```
+
+  opencode substitutes `{env:NAME}` itself, so no secret is in the config
+  text or on the command line. A review agent sends `X-CC-Review:
+  {env:CC_REVIEW_ID}` instead. Env `OPENCODE_DISABLE_AUTOUPDATE=1` stops
+  update prompts (the analogue of codex's `check_for_update_on_startup`).
+  No global MCP registration is needed; `install/register-mcp.sh` only
+  links the skill into `~/.config/opencode/skill/command-center`
+  (`--no-opencode` skips it).
+- **Always `--standalone`:** by default the TUI talks to a shared
+  background service that does not see the pane's env. Standalone runs a
+  private server in the pane's process, so the task env (`CC_TOKEN`,
+  `CC_TASK_ID` / `CC_REVIEW_ID`), the inline config and herdr's state
+  plugin (`HERDR_PANE_ID`, `HERDR_SOCKET_PATH`) all work.
+- **`--auto`:** approves the permissions not explicitly denied, the
+  equivalent of the auto mode the Claude workers run in.
+- **Launch:** `herdr agent start <name> --kind opencode --pane <pane> --
+  --standalone --auto`.
+- **Resume:** `-s <session_id>` (after `--standalone --auto`), from the
+  same kind only. Relaunch on another model resumes the same session with
+  the new model.
+- **Not covered:** usage limits of opencode agents are not detected (the
+  "unavailable" flag and the review hand-over to a fallback kind only see
+  Claude and Codex banners).
 
 ## Worker → center: MCP tools
 

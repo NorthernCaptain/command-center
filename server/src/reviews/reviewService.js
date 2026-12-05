@@ -19,6 +19,7 @@ import {
     REVIEW_VERDICTS,
     SETTLED_VERDICT,
     USAGE_LIMIT_ERROR,
+    effectiveReviewModel,
     reviewModel,
 } from "../contracts/reviews.js"
 import { sameAgent } from "../herdr/agentIdentity.js"
@@ -99,11 +100,13 @@ export function reviewSandboxArgs(kind) {
 }
 /**
  * Model and effort flags of a review agent: a REVIEW_MODELS id of its kind.
- * None for "default" (the CLI's own configuration) or an id of another kind.
+ * None for "default" (the CLI's own configuration) or an id of another kind,
+ * and none for opencode: it has no model flag, its model is in the inline
+ * config of its env (deps.mcpEnv).
  */
 export function reviewModelArgs(kind, id) {
     const m = reviewModel(kind, id)
-    if (!m) return []
+    if (!m || baseKind(kind) === "opencode") return []
     return baseKind(kind) === "codex"
         ? [
               "-m",
@@ -139,6 +142,8 @@ const errMessage = (err) => (err && err.message) || String(err)
  * @param {string} [deps.reviewsDir]
  * @param {Function} [deps.agentEnv]  () -> { CC_URL, CC_TOKEN }
  * @param {Function} [deps.mcpArgs]   (kind) -> launch args
+ * @param {Function} [deps.mcpEnv]    (kind, modelId) -> env of the agent's
+ *        workspace (opencode: its inline config with the model)
  * @param {string} [deps.login]       our GitHub login (else gh api user)
  * @param {object} [deps.fs]
  */
@@ -154,6 +159,7 @@ export function createReviewService({
     reviewsDir = DEFAULT_REVIEWS_DIR,
     agentEnv = () => ({}),
     mcpArgs = () => [],
+    mcpEnv = () => ({}),
     login = null,
     fs = nodeFs,
     startTimeoutMs = 60000,
@@ -955,9 +961,8 @@ export function createReviewService({
             started_at: now(),
             agent_kind: kind,
             // a model of another kind (the settings changed): its default
-            agent_model: reviewModel(kind, model)
-                ? model
-                : DEFAULT_REVIEW_MODEL,
+            // (opencode: neon-high, it never runs without a model)
+            agent_model: effectiveReviewModel(kind, model),
             folder: path.join(
                 dir,
                 reviewFolderName(run.repo, run.number, run.id)
@@ -1005,6 +1010,7 @@ export function createReviewService({
                     ...agentEnv(kind),
                     ...REVIEW_AGENT_ENV,
                     CC_REVIEW_ID: String(run.id),
+                    ...mcpEnv(kind, run.agent_model),
                 },
                 focus: false,
             })
