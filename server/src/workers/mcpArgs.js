@@ -55,6 +55,18 @@ export function quietLaunchArgs(kind) {
     return []
 }
 
+/** Codex workers and review agents need network access in their workspace. */
+export function codexSandboxArgs(kind) {
+    return baseKind(kind) === "codex"
+        ? [
+              "--sandbox",
+              "workspace-write",
+              "-c",
+              "sandbox_workspace_write.network_access=true",
+          ]
+        : []
+}
+
 /** Caller headers a task worker sends: header -> env var. */
 export const TASK_HEADER_ENV = { "X-CC-Task": "CC_TASK_ID" }
 /** Caller headers a PR review agent sends. */

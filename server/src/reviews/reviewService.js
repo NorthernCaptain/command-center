@@ -44,7 +44,11 @@ import {
     ownReviewsBeforeQuery,
     prsByNumberQuery,
 } from "./prScan.js"
-import { quietLaunchArgs, tomlString } from "../workers/mcpArgs.js"
+import {
+    codexSandboxArgs,
+    quietLaunchArgs,
+    tomlString,
+} from "../workers/mcpArgs.js"
 import {
     reviewAgentName,
     reviewFolderName,
@@ -82,22 +86,6 @@ export const DEFAULT_REVIEWS_DIR = "~/work/reviews"
  * someone else's PR, it does not write code).
  */
 export const REVIEW_AGENT_ENV = { REVIEW_ORCH_SKIP: "1" }
-/**
- * Sandbox flags of a review agent by kind. codex treats the (untrusted)
- * reviews folder as read-only without network: it could neither clone nor
- * reach GitHub. workspace-write with network keeps it sandboxed (writes
- * only in the reviews folder) while gh works and clones over SSH.
- */
-export function reviewSandboxArgs(kind) {
-    return baseKind(kind) === "codex"
-        ? [
-              "--sandbox",
-              "workspace-write",
-              "-c",
-              "sandbox_workspace_write.network_access=true",
-          ]
-        : []
-}
 /**
  * Model and effort flags of a review agent: a REVIEW_MODELS id of its kind.
  * None for "default" (the CLI's own configuration) or an id of another kind,
@@ -1026,7 +1014,7 @@ export function createReviewService({
                 args: [
                     ...mcpArgs(kind),
                     ...quietLaunchArgs(kind),
-                    ...reviewSandboxArgs(kind),
+                    ...codexSandboxArgs(kind),
                     ...reviewModelArgs(kind, run.agent_model),
                     ...(baseKind(kind) === "claude" ? ["--name", title] : []),
                 ],

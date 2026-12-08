@@ -9,6 +9,7 @@ import {
     DEFAULT_HEADERS_HELPER,
     MCP_SERVER_NAME,
     REVIEW_HEADER_ENV,
+    codexSandboxArgs,
     launchEnv,
     mcpLaunchArgs,
     quietLaunchArgs,
@@ -78,6 +79,17 @@ describe("mcpLaunchArgs", () => {
 
     test("quietLaunchArgs: opencode runs standalone (sees the env) and auto", () => {
         expect(quietLaunchArgs("opencode")).toEqual(["--standalone", "--auto"])
+    })
+
+    test("codex sandbox allows workspace writes and network", () => {
+        expect(codexSandboxArgs("codex")).toEqual([
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+        ])
+        expect(codexSandboxArgs("claude")).toEqual([])
+        expect(codexSandboxArgs("opencode")).toEqual([])
     })
 
     test("opencode has no launch args (its MCP config is env)", () => {

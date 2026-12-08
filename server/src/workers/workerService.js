@@ -28,7 +28,12 @@ import {
 import { systemClock } from "../util/clock.js"
 import { AppError, NotFoundError, ValidationError } from "../util/errors.js"
 import { nullLogger } from "../util/logger.js"
-import { launchEnv, mcpLaunchArgs, quietLaunchArgs } from "./mcpArgs.js"
+import {
+    codexSandboxArgs,
+    launchEnv,
+    mcpLaunchArgs,
+    quietLaunchArgs,
+} from "./mcpArgs.js"
 import { sameAgent } from "../herdr/agentIdentity.js"
 import { findLimitLine } from "../herdr/usageLimit.js"
 import { freeAgentName } from "../herdr/agentNames.js"
@@ -667,14 +672,7 @@ export function createWorkerService({
                 args: [
                     ...mcpArgs(kind),
                     ...quietLaunchArgs(kind),
-                    ...(baseKind(kind) === "codex"
-                        ? [
-                              "--sandbox",
-                              "workspace-write",
-                              "-c",
-                              "sandbox_workspace_write.network_access=true",
-                          ]
-                        : []),
+                    ...codexSandboxArgs(kind),
                     ...titleArgs(kind, task),
                     ...args,
                 ],
