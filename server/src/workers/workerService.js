@@ -667,6 +667,14 @@ export function createWorkerService({
                 args: [
                     ...mcpArgs(kind),
                     ...quietLaunchArgs(kind),
+                    ...(baseKind(kind) === "codex"
+                        ? [
+                              "--sandbox",
+                              "workspace-write",
+                              "-c",
+                              "sandbox_workspace_write.network_access=true",
+                          ]
+                        : []),
                     ...titleArgs(kind, task),
                     ...args,
                 ],

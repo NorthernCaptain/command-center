@@ -526,6 +526,14 @@ describe("startTask", () => {
         expect(t.deliverables.map((d) => d.repo)).toEqual(["api", "infra"])
         expect(t.deliverables[0].created_at).toBe("2026-01-01T00:00:00.000Z")
         expect(env.herdr.agentStart.mock.calls[0][0].kind).toBe("codex")
+        expect(env.herdr.agentStart.mock.calls[0][0].args).toEqual([
+            "-c",
+            "check_for_update_on_startup=false",
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+        ])
         const ev = env.store.events.find((e) => e.type === "agent_started")
         expect(ev.data.warnings).toEqual(["remote check failed: offline"])
         // status was already active: no second status update
@@ -1628,7 +1636,14 @@ describe("revive", () => {
         const start = env.herdr.agentStart.mock.calls.at(-1)[0]
         expect(start).toMatchObject({
             kind: "codex",
-            args: ["-c", "check_for_update_on_startup=false"],
+            args: [
+                "-c",
+                "check_for_update_on_startup=false",
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+            ],
         })
         const text = env.herdr.agentPrompt.mock.calls.at(-1)[1]
         expect(text).toContain("You are taking over command-center task T-1")
@@ -1650,6 +1665,10 @@ describe("revive", () => {
         expect(env.herdr.agentStart.mock.calls.at(-1)[0].args).toEqual([
             "-c",
             "check_for_update_on_startup=false",
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
             "resume",
             `sess-${NAME}-p1`,
         ])
@@ -2251,7 +2270,14 @@ describe("actions", () => {
         expect(t.flags).toMatchObject({ now: false, error: null })
         expect(env.herdr.agentStart.mock.calls.at(-1)[0]).toMatchObject({
             kind: "codex",
-            args: ["-c", "check_for_update_on_startup=false"],
+            args: [
+                "-c",
+                "check_for_update_on_startup=false",
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+            ],
         })
         expect(env.herdr.agentPrompt.mock.calls.at(-1)[1]).toContain(
             "Then: go on"
@@ -3132,7 +3158,13 @@ describe("command-center MCP on worker launch", () => {
             "-c",
             "check_for_update_on_startup=false",
         ])
-        expect(args).toHaveLength(10)
+        expect(args.slice(8, 12)).toEqual([
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+        ])
+        expect(args).toHaveLength(14)
     })
 
     test("default helper is this checkout's install/mcp-headers.sh", async () => {

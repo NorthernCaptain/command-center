@@ -257,6 +257,10 @@ in with a second account, or to **OpenCode** (Gemini 4, see below).
     the Codex session id, as seen in `herdr agent list`).
   - Codex reads `AGENTS.md` natively, so starting in `~/work/tree`
     gives it the tree rules automatically.
+  - Task launches and resumes use the `workspace-write` sandbox with network
+    access enabled, so commands such as `gh api`, `git clone` and `git fetch`
+    can reach their servers. Writes remain limited to sandbox-writable paths;
+    external network or host policies can still restrict connections.
   - The command-center MCP server is registered in `~/.codex/config.toml`
     as `[mcp_servers.command-center]`, next to the existing `review` and
     `tracebot-mcp` entries.
