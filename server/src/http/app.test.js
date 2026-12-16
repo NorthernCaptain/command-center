@@ -2036,6 +2036,17 @@ describe("owner: settings and devices", () => {
         }
     )
 
+    test("auto-merge delay accepts bounded whole minutes", async () => {
+        expect(
+            (await patch({ "github.auto_merge_delay_minutes": 20 })).status
+        ).toBe(200)
+        expect(h.settingsRepo.get("github.auto_merge_delay_minutes")).toBe(20)
+        for (const bad of [-1, 10081, 1.5])
+            expect(
+                (await patch({ "github.auto_merge_delay_minutes": bad })).status
+            ).toBe(400)
+    })
+
     test("reviews.fallback_kind rejects other values, sets nothing", async () => {
         h.settingsRepo.set("reviews.fallback_kind", "codex")
         for (const bad of ["gpt", "", null, 1]) {

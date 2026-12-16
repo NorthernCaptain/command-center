@@ -102,6 +102,7 @@ export const SETTINGS_SCHEMAS = {
     // phase 2/3
     "github.poll_minutes": z.number().int().min(5).max(1440),
     "github.auto_merge": z.boolean(),
+    "github.auto_merge_delay_minutes": z.number().int().min(0).max(10080),
     // PR reviews (docs/09)
     "reviews.poll_minutes": z.number().int().min(5).max(1440),
     "reviews.parallel": z.number().int().min(1).max(10),

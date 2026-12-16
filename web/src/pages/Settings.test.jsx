@@ -749,6 +749,11 @@ describe("Settings: phase 2/3", () => {
         const merge = screen.getByLabelText(/Merge our task PRs automatically/)
         expect(merge).toBeChecked()
         fireEvent.click(merge)
+        const wait = screen.getByLabelText("Auto-merge wait (minutes)")
+        expect(wait).toHaveValue(10)
+        fireEvent.change(wait, { target: { value: "-1" } })
+        expect(save).toBeDisabled()
+        fireEvent.change(wait, { target: { value: "20" } })
         const scan = screen.getByLabelText("PR review scan (minutes)")
         expect(scan).toHaveValue(20)
         fireEvent.change(scan, { target: { value: "3" } })
@@ -799,6 +804,7 @@ describe("Settings: phase 2/3", () => {
         await screen.findByText("Settings saved")
         expect(f.find("PATCH", "/api/settings")[0].body).toEqual({
             "github.auto_merge": false,
+            "github.auto_merge_delay_minutes": 20,
             "reviews.poll_minutes": 30,
             "reviews.parallel": 2,
             "reviews.agent_kind": "codex",

@@ -150,6 +150,7 @@ const ACTOR = "system"
 
 /** Runtime setting (default on): merge task PRs GitHub lets us merge. */
 export const AUTO_MERGE_SETTING = "github.auto_merge"
+export const AUTO_MERGE_DELAY_SETTING = "github.auto_merge_delay_minutes"
 /**
  * GitHub merge states in which its Merge button works: CLEAN, HAS_HOOKS,
  * and UNSTABLE (a check that is not required failed or is still running).
@@ -507,6 +508,7 @@ export function createPrWatcher({
     const queues = new Map()
     const mergeFailedHead = new Map() // PR url -> head sha of the last failed merge
     const heldLogged = new Map() // PR url -> "head\nreason" last logged as held
+    const mergeTimers = new Map() // task id -> { timer, at }
     // PR url -> head sha whose conflict prompt was handed to the outbox (a
     // queued prompt is not reported as a duplicate by deliver)
     const conflictHead = new Map()
@@ -1911,6 +1913,36 @@ export function createPrWatcher({
         }
     }
 
+    function mergeDelayMinutes() {
+        const value = settingsRepo?.get(AUTO_MERGE_DELAY_SETTING, 10) ?? 10
+        return Number.isInteger(value) && value >= 0 && value <= 10080
+            ? value
+            : 10
+    }
+
+    function scheduleMergeRecheck(taskId, at) {
+        if (!running) return
+        const existing = mergeTimers.get(taskId)
+        if (existing && existing.at <= at) return
+        if (existing) clock.clearTimeout(existing.timer)
+        const timer = clock.setTimeout(
+            async () => {
+                mergeTimers.delete(taskId)
+                if (!running) return
+                try {
+                    await pollTask(taskId)
+                } catch (err) {
+                    log.warn(
+                        { err: err.message, task_id: taskId },
+                        "merge re-check failed"
+                    )
+                }
+            },
+            Math.max(0, at - clock.now().getTime())
+        )
+        mergeTimers.set(taskId, { timer, at })
+    }
+
     /**
      * Log why auto-merge left a PR alone, once per PR, head, reason and
      * details (a PR waits many polls for the same reason; new blocking
@@ -1967,6 +1999,32 @@ export function createPrWatcher({
             return false
         }
         const number = parsePrUrl(d.pr).number
+        const delay = mergeDelayMinutes()
+        if (delay > 0) {
+            try {
+                const timing = await gh.mergeTiming(d.repo, number)
+                const created = Date.parse(timing.createdAt)
+                const promoted = timing.readyAt
+                    ? Date.parse(timing.readyAt)
+                    : created
+                if (!Number.isFinite(created) || !Number.isFinite(promoted))
+                    throw new Error("GitHub PR timing is invalid")
+                if (timing.isDraft) return false
+                const eligibleAt = Math.max(created, promoted) + delay * 60000
+                if (clock.now().getTime() < eligibleAt) {
+                    held(taskId, d, head, "waiting before auto-merge", {
+                        eligible_at: new Date(eligibleAt).toISOString(),
+                    })
+                    scheduleMergeRecheck(taskId, eligibleAt)
+                    return false
+                }
+            } catch (err) {
+                held(taskId, d, head, "merge timing unavailable", {
+                    error: err.message,
+                })
+                return false
+            }
+        }
         const merge = () =>
             gh.mergePr(d.repo, number, { method: "merge", headSha: head })
         try {
@@ -2363,6 +2421,8 @@ export function createPrWatcher({
         if (unsubscribeBus) unsubscribeBus()
         unsubscribeBus = null
         for (const id of [...idleTimers.keys()]) cancelIdleRecheck(id)
+        for (const { timer } of mergeTimers.values()) clock.clearTimeout(timer)
+        mergeTimers.clear()
         while (pollAllRun || queues.size) {
             await Promise.allSettled(
                 [pollAllRun, ...queues.values()].filter(Boolean)

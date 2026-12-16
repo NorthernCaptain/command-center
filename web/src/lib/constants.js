@@ -90,6 +90,7 @@ export const SETTINGS_DEFAULTS = {
     "workers.auto_clean_on_done": true,
     "github.poll_minutes": 15,
     "github.auto_merge": true,
+    "github.auto_merge_delay_minutes": 10,
     "reviews.poll_minutes": 20,
     "reviews.parallel": 4,
     "reviews.agent_kind": "claude",

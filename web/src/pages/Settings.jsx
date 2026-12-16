@@ -33,6 +33,7 @@ export const SETTING_KEYS = [
     "workers.auto_clean_on_done",
     "github.poll_minutes",
     "github.auto_merge",
+    "github.auto_merge_delay_minutes",
     "reviews.poll_minutes",
     "reviews.parallel",
     "reviews.agent_kind",
@@ -88,6 +89,8 @@ export function settingErrors(form) {
     const errors = {}
     if (!intIn(form["github.poll_minutes"], 5, 1440))
         errors["github.poll_minutes"] = "Whole minutes, 5 to 1440."
+    if (!intIn(form["github.auto_merge_delay_minutes"], 0, 10080))
+        errors["github.auto_merge_delay_minutes"] = "Whole minutes, 0 to 10080."
     if (!intIn(form["reviews.poll_minutes"], 5, 1440))
         errors["reviews.poll_minutes"] = "Whole minutes, 5 to 1440."
     if (!intIn(form["reviews.parallel"], 1, 10))
@@ -468,6 +471,36 @@ function CenterSettings() {
                                     allows the merge and their feedback is
                                     settled (merge commit)
                                 </span>
+                            </label>
+                        ) : null}
+                        {features.github ? (
+                            <label className="field">
+                                <span>Auto-merge wait (minutes)</span>
+                                <input
+                                    className="input"
+                                    type="number"
+                                    inputMode="numeric"
+                                    min={0}
+                                    max={10080}
+                                    aria-label="Auto-merge wait (minutes)"
+                                    aria-invalid={Boolean(
+                                        errors[
+                                            "github.auto_merge_delay_minutes"
+                                        ] &&
+                                        "github.auto_merge_delay_minutes" in
+                                            changes
+                                    )}
+                                    value={
+                                        form["github.auto_merge_delay_minutes"]
+                                    }
+                                    onChange={(e) =>
+                                        set(
+                                            "github.auto_merge_delay_minutes",
+                                            toNumber(e.target.value)
+                                        )
+                                    }
+                                />
+                                {errorFor("github.auto_merge_delay_minutes")}
                             </label>
                         ) : null}
                         {features.digest ? (

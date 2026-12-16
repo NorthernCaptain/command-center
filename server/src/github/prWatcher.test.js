@@ -136,6 +136,11 @@ async function setup({
             if (!p) throw new Error(`no pr ${repo}#${n}`)
             return typeof p === "function" ? p() : p
         }),
+        mergeTiming: jest.fn(async () => ({
+            createdAt: "2026-11-07T11:00:00Z",
+            isDraft: false,
+            readyAt: null,
+        })),
         reviewComments: jest.fn(
             async (repo, n) => gh.rcs[`${repo}#${n}`] || []
         ),
@@ -2564,6 +2569,147 @@ describe("auto-merge", () => {
             ],
             ...over,
         })
+
+    test("waits from creation or latest promotion and rechecks at the deadline", async () => {
+        const { gh, watcher } = await claimedSetup({
+            opts: { startDelayMs: 9999999 },
+        })
+        gh.prs[`${REPO}#812`] = ready()
+        gh.mergePr = jest.fn(async () => {})
+        gh.mergeTiming.mockResolvedValue({
+            createdAt: "2026-11-07T11:59:00Z",
+            isDraft: false,
+            readyAt: null,
+        })
+        watcher.start()
+        await watcher.pollTask(1)
+        await clock.advance(8 * 60000)
+        expect(gh.mergePr).not.toHaveBeenCalled()
+        // The PR was promoted again while the first timer was waiting.
+        gh.mergeTiming.mockResolvedValue({
+            createdAt: "2026-11-07T11:59:00Z",
+            isDraft: false,
+            readyAt: "2026-11-07T12:08:00Z",
+        })
+        await clock.advance(60000)
+        expect(gh.mergePr).not.toHaveBeenCalled()
+        await clock.advance(9 * 60000)
+        expect(gh.mergePr).toHaveBeenCalledTimes(1)
+        await watcher.stop()
+    })
+
+    test("timing errors fail closed and a zero wait disables the timing lookup", async () => {
+        const { gh, watcher, settingsRepo } = await claimedSetup()
+        gh.prs[`${REPO}#812`] = ready()
+        gh.mergePr = jest.fn(async () => {})
+        gh.mergeTiming.mockRejectedValue(new Error("timeline unavailable"))
+        const result = await watcher.pollTask(1)
+        expect(gh.mergePr).not.toHaveBeenCalled()
+        expect(result.errors).toEqual([])
+        expect(
+            db
+                .prepare(
+                    "select last_checked_at from pr_watch where task_id=1 and number=812"
+                )
+                .get().last_checked_at
+        ).toBeTruthy()
+        settingsRepo.set("github.auto_merge_delay_minutes", 0)
+        await watcher.pollTask(1)
+        expect(gh.mergePr).toHaveBeenCalledTimes(1)
+    })
+
+    test("an earlier deadline replaces the timer and stopping cancels it", async () => {
+        const { gh, watcher } = await claimedSetup({
+            opts: { startDelayMs: 9999999 },
+        })
+        gh.prs[`${REPO}#812`] = ready()
+        gh.mergePr = jest.fn(async () => {})
+        gh.mergeTiming.mockResolvedValue({
+            createdAt: "2026-11-07T11:59:00Z",
+            isDraft: false,
+            readyAt: null,
+        })
+        // A manual poll before start does not leave a timer behind.
+        await watcher.pollTask(1)
+        expect(clock.pending()).toBe(0)
+        watcher.start()
+        await watcher.pollTask(1)
+        // A changed setting moves the deadline earlier.
+        const now = clock.now().getTime()
+        gh.mergeTiming.mockResolvedValue({
+            createdAt: new Date(now - 5 * 60000).toISOString(),
+            isDraft: false,
+            readyAt: null,
+        })
+        await watcher.pollTask(1)
+        await clock.advance(5 * 60000)
+        expect(gh.mergePr).toHaveBeenCalledTimes(1)
+        gh.mergePr.mockClear()
+        gh.mergeTiming.mockResolvedValue({
+            createdAt: clock.now().toISOString(),
+            isDraft: false,
+            readyAt: null,
+        })
+        await watcher.pollTask(1)
+        await watcher.stop()
+        await clock.advance(11 * 60000)
+        expect(gh.mergePr).not.toHaveBeenCalled()
+    })
+
+    test("drafts, bad timestamps and invalid settings never bypass the wait", async () => {
+        const { gh, watcher, settingsRepo } = await claimedSetup()
+        gh.prs[`${REPO}#812`] = ready()
+        gh.mergePr = jest.fn(async () => {})
+        gh.mergeTiming.mockResolvedValueOnce({
+            createdAt: "2026-11-07T11:00:00Z",
+            isDraft: true,
+            readyAt: null,
+        })
+        await watcher.pollTask(1)
+        gh.mergeTiming.mockResolvedValueOnce({
+            createdAt: "invalid",
+            isDraft: false,
+            readyAt: null,
+        })
+        await watcher.pollTask(1)
+        settingsRepo.set("github.auto_merge_delay_minutes", -1)
+        gh.mergeTiming.mockResolvedValueOnce({
+            createdAt: "2026-11-07T11:59:00Z",
+            isDraft: false,
+            readyAt: null,
+        })
+        await watcher.pollTask(1)
+        expect(gh.mergePr).not.toHaveBeenCalled()
+    })
+
+    test("a failed deadline recheck is logged without an unhandled rejection", async () => {
+        const log = { warn: jest.fn(), info: jest.fn(), debug() {}, error() {} }
+        const { gh, watcher } = await claimedSetup({
+            opts: { startDelayMs: 9999999, log },
+        })
+        gh.prs[`${REPO}#812`] = ready()
+        gh.mergeTiming.mockResolvedValue({
+            createdAt: "2026-11-07T11:59:00Z",
+            isDraft: false,
+            readyAt: null,
+        })
+        watcher.start()
+        await watcher.pollTask(1)
+        const get = jest.spyOn(store, "getTask").mockResolvedValue({
+            task: {
+                get status() {
+                    throw new Error("bad task")
+                },
+            },
+        })
+        await clock.advance(9 * 60000)
+        expect(log.warn).toHaveBeenCalledWith(
+            { err: "bad task", task_id: 1 },
+            "merge re-check failed"
+        )
+        get.mockRestore()
+        await watcher.stop()
+    })
 
     test("mergeReady: exactly GitHub's merge state (no review rules of ours)", () => {
         for (const st of ["CLEAN", "HAS_HOOKS", "UNSTABLE"])

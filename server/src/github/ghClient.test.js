@@ -127,6 +127,60 @@ describe("normalize", () => {
 })
 
 describe("createGhClient", () => {
+    test("merge timing uses GitHub's most recent ready-for-review event", async () => {
+        const exec = jest.fn(async () =>
+            JSON.stringify({
+                data: {
+                    repository: {
+                        pullRequest: {
+                            createdAt: "2026-11-07T10:00:00Z",
+                            isDraft: false,
+                            timelineItems: {
+                                nodes: [{ createdAt: "2026-11-07T11:00:00Z" }],
+                            },
+                        },
+                    },
+                },
+            })
+        )
+        const gh = createGhClient({ org: "acme", exec })
+        expect(await gh.mergeTiming("repo", 42)).toEqual({
+            createdAt: "2026-11-07T10:00:00Z",
+            isDraft: false,
+            readyAt: "2026-11-07T11:00:00Z",
+        })
+        expect(exec.mock.calls[0][1].join(" ")).toContain(
+            "READY_FOR_REVIEW_EVENT"
+        )
+        exec.mockResolvedValueOnce(
+            JSON.stringify({ data: { repository: { pullRequest: null } } })
+        )
+        await expect(gh.mergeTiming("repo", 42)).rejects.toThrow(
+            "timing is unavailable"
+        )
+        await expect(gh.mergeTiming("repo", 0)).rejects.toThrow(
+            "invalid PR number"
+        )
+        await expect(
+            createGhClient({ exec }).mergeTiming("repo", 42)
+        ).rejects.toThrow("org is not configured")
+        exec.mockResolvedValueOnce(
+            JSON.stringify({
+                data: {
+                    repository: {
+                        pullRequest: {
+                            createdAt: "2026-11-07T10:00:00Z",
+                            isDraft: false,
+                            timelineItems: { nodes: [{}] },
+                        },
+                    },
+                },
+            })
+        )
+        await expect(gh.mergeTiming("repo", 42)).rejects.toThrow(
+            "timing is unavailable"
+        )
+    })
     test("without an org every call fails with a clear error", async () => {
         const exec = jest.fn()
         const gh = createGhClient({ exec })

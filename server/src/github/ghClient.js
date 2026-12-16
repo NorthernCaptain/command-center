@@ -334,6 +334,32 @@ export function createGhClient({
             : (res && res.data) || null
     }
 
+    /** Latest promotion out of draft, plus the current draft state. */
+    async function mergeTiming(repo, number) {
+        if (!Number.isSafeInteger(Number(number)) || Number(number) < 1)
+            throw new Error("invalid PR number")
+        if (!org) throw new Error("GitHub org is not configured")
+        const data = await graphql(
+            `query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){pullRequest(number:${Number(number)}){createdAt isDraft timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}}}}`,
+            { owner: org, repo }
+        )
+        const pr = data?.repository?.pullRequest
+        if (
+            !pr ||
+            typeof pr.isDraft !== "boolean" ||
+            !pr.createdAt ||
+            !Array.isArray(pr.timelineItems?.nodes) ||
+            (pr.timelineItems.nodes.length > 0 &&
+                !pr.timelineItems.nodes[0]?.createdAt)
+        )
+            throw new Error("GitHub PR timing is unavailable")
+        return {
+            createdAt: pr.createdAt,
+            isDraft: pr.isDraft,
+            readyAt: pr.timelineItems.nodes[0]?.createdAt ?? null,
+        }
+    }
+
     /** The authenticated user's login. */
     async function login() {
         const me = await run(["api", "user"], "user")
@@ -385,6 +411,7 @@ export function createGhClient({
         org: org || null,
         listPrsByHead,
         getPr,
+        mergeTiming,
         reviewComments,
         commitsSince,
         prComment,

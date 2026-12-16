@@ -320,6 +320,12 @@ agent_model, fallback_model, limited, next_kind, next_model }`. `repos[]`:
 Setting `github.auto_merge` (default on). On each PR watcher poll of a
 claimed, open PR of ours:
 
+- The PR has been open and out of draft for at least
+  `github.auto_merge_delay_minutes` (default 10; 0 disables the wait), measured
+  from creation or the latest ready-for-review transition. A re-check is
+  scheduled when the wait ends, and GitHub's timing is fetched again before
+  merging. If the timing cannot be read, the merge waits for a later poll.
+
 - GitHub would let a person press Merge: not a draft, and
   `mergeStateStatus` is `CLEAN`, `HAS_HOOKS` or `UNSTABLE` (a check that
   is not required failed or is still running, e.g. CodeQL). GitHub's own
