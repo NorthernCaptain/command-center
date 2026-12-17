@@ -579,6 +579,36 @@ describe("classifyPr", () => {
         ).toBe("re_review")
     })
 
+    test("reviewer membership includes requests and submitted reviews", () => {
+        expect(classify({}).is_my_review).toBe(false)
+        expect(
+            classify({
+                reviewRequests: {
+                    nodes: [{ requestedReviewer: user("LEOK") }],
+                },
+            }).is_my_review
+        ).toBe(true)
+        expect(
+            classify({
+                reviews: {
+                    nodes: [
+                        review(
+                            "leok",
+                            "COMMENTED",
+                            "2026-11-11T10:00:00Z",
+                            "aaa1111"
+                        ),
+                    ],
+                },
+            }).is_my_review
+        ).toBe(true)
+        expect(
+            classify({
+                firstOwn: { nodes: [{ submittedAt: "2026-11-10T10:00:00Z" }] },
+            }).is_my_review
+        ).toBe(true)
+    })
+
     test("approved, new commits and still a requested reviewer: re-review of the head", () => {
         const requests = (...logins) => ({
             reviewRequests: {

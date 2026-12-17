@@ -61,6 +61,30 @@ test("migrate applies only newer migrations", () => {
     db.close()
 })
 
+test("reviewer filter migration preserves known submitted reviews", () => {
+    const db = new Database(":memory:")
+    migrate(db, MIGRATIONS.slice(0, 9))
+    db.prepare(
+        "INSERT INTO review_prs (repo, number, first_review_at) VALUES (?, ?, ?)"
+    ).run("mobile", 1, "2026-11-01T00:00:00Z")
+    db.prepare("INSERT INTO review_prs (repo, number) VALUES (?, ?)").run(
+        "mobile",
+        2
+    )
+    migrate(db)
+    expect(
+        db
+            .prepare(
+                "SELECT number, is_my_review FROM review_prs ORDER BY number"
+            )
+            .all()
+    ).toEqual([
+        { number: 1, is_my_review: 1 },
+        { number: 2, is_my_review: null },
+    ])
+    db.close()
+})
+
 test("schedules status CHECK constraint", () => {
     const db = openDb(":memory:")
     expect(() =>

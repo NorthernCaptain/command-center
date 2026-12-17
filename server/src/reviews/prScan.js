@@ -117,7 +117,9 @@ export const OPEN_PRS_QUERY = `query($owner: String!, $name: String!, $after: St
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
     pullRequests(states: OPEN, first: 100, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes { number updatedAt author { __typename login } }
+      nodes { number updatedAt author { __typename login }
+        reviewRequests(first: 50) { nodes { requestedReviewer { __typename ... on User { login } } } }
+      }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -354,6 +356,7 @@ export function classifyPr(pr, { me, defaultBranch = null, prev = null }) {
     })
     return {
         decision,
+        is_my_review: requested || Boolean(pr.first_own_at || mine.length),
         decided_at: last ? last.submittedAt : null,
         decided_sha: last ? last.commit : null,
         // the first review of ours, a comment-only one too

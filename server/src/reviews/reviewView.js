@@ -90,6 +90,8 @@ export function prRow(pr, run, repo, keys = null) {
         ineligible_reason: reason,
         tracked: Boolean(repo && repo.track),
         tracked_auto: Boolean(repo && repo.auto_review),
+        only_my_reviews: Boolean(repo && repo.only_my_reviews),
+        is_my_review: Boolean(pr.is_my_review),
         run: null,
     }
     if (run) {
@@ -116,6 +118,7 @@ export function inTab(row, tab, nowMs) {
             !row.is_draft &&
             Boolean(row.needs_review) &&
             row.tracked &&
+            (!row.only_my_reviews || row.is_my_review) &&
             !inQueue(row)
         )
     if (tab === "queued") return inQueue(row)
@@ -254,6 +257,9 @@ export function computeStats({
     const tracked = repos
         ? new Set(repos.filter((r) => r.track).map((r) => r.name))
         : null
+    const reviewerOnly = new Set(
+        (repos || []).filter((r) => r.only_my_reviews).map((r) => r.name)
+    )
     const since = nowMs - STATS_DAYS * DAY
     const recent = decisions.filter((d) => ms(d.submitted_at) >= since)
     const count = (list, state) => list.filter((d) => d.state === state).length
@@ -318,6 +324,7 @@ export function computeStats({
                 !p.is_draft &&
                 p.needs_review &&
                 (!tracked || tracked.has(p.repo)) &&
+                (!reviewerOnly.has(p.repo) || p.is_my_review) &&
                 !settled(p, settledKeys) &&
                 !active.has(`${p.repo}#${p.number}`)
         ).length,

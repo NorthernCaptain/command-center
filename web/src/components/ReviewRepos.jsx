@@ -16,6 +16,7 @@ import { relativeTime } from "../lib/time.js"
  * track off clears auto-review.
  */
 export function nextFlags(repo, field, checked) {
+    if (field === "only_my_reviews") return { only_my_reviews: checked }
     if (field === "auto_review")
         return checked
             ? { track: true, auto_review: true }
@@ -79,7 +80,11 @@ export default function ReviewRepos({ onChanged, api = defaultApi }) {
     async function toggle(repo, field, checked) {
         const flags = nextFlags(repo, field, checked)
         // undo only this repo: other toggles may have landed meanwhile
-        const before = { track: repo.track, auto_review: repo.auto_review }
+        const before = {
+            track: repo.track,
+            auto_review: repo.auto_review,
+            only_my_reviews: repo.only_my_reviews,
+        }
         saves.current++
         pending.current++
         setRepos((list) =>
@@ -208,6 +213,24 @@ export default function ReviewRepos({ onChanged, api = defaultApi }) {
                                                 }
                                             />
                                             Auto-review
+                                        </label>
+                                        <label className="rv-check">
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(
+                                                    r.only_my_reviews
+                                                )}
+                                                disabled={busy.has(r.name)}
+                                                aria-label={`Only if I am a reviewer ${r.name}`}
+                                                onChange={(e) =>
+                                                    toggle(
+                                                        r,
+                                                        "only_my_reviews",
+                                                        e.target.checked
+                                                    )
+                                                }
+                                            />
+                                            Only if I am a reviewer
                                         </label>
                                     </div>
                                     {r.track ? (

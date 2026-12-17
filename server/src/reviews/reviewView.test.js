@@ -203,6 +203,28 @@ describe("tabs and search", () => {
         expect(inTab(old, "all", NOW)).toBe(true)
     })
 
+    test("reviewer-only setting hides unrelated PRs from New", () => {
+        const base = pr({
+            state: "OPEN",
+            tracked: true,
+            needs_review: "new",
+            only_my_reviews: true,
+        })
+        expect(inTab({ ...base, is_my_review: false }, "new", NOW)).toBe(false)
+        expect(inTab({ ...base, is_my_review: true }, "new", NOW)).toBe(true)
+        expect(inTab({ ...base, is_my_review: false }, "all", NOW)).toBe(true)
+        const stats = computeStats({
+            prs: [
+                { ...base, is_my_review: false },
+                { ...base, number: 2, is_my_review: true },
+            ],
+            decisions: [],
+            repos: [{ name: base.repo, track: true, only_my_reviews: true }],
+            nowMs: NOW,
+        })
+        expect(stats.waiting).toBe(1)
+    })
+
     test("matches: number or text", () => {
         const row = pr()
         expect(matches(row, "")).toBe(true)

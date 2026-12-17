@@ -15,6 +15,7 @@ const RepoFlags = z
     .object({
         track: z.boolean().optional(),
         auto_review: z.boolean().optional(),
+        only_my_reviews: z.boolean().optional(),
     })
     .strict()
 const ScanBody = z.object({ repo: z.string().min(1).max(100).optional() })

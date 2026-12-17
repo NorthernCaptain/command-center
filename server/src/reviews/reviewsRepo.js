@@ -49,6 +49,7 @@ const PR_COLUMNS = [
     "needs_review",
     "trigger_key",
     "rerequested_at",
+    "is_my_review",
     "last_scanned_at",
 ]
 
@@ -80,6 +81,7 @@ const toRepo = (r) =>
         name: r.repo,
         track: Boolean(r.track),
         auto_review: Boolean(r.auto_review),
+        only_my_reviews: Boolean(r.only_my_reviews),
         last_scan_at: r.last_scan_at || null,
         error: r.last_error || null,
         backfilled: Boolean(r.backfilled),
@@ -90,6 +92,7 @@ const toPr = (r) =>
         ...r,
         author_bot: Boolean(r.author_bot),
         is_draft: Boolean(r.is_draft),
+        is_my_review: r.is_my_review == null ? null : Boolean(r.is_my_review),
     }
 
 const toRun = (r) => r && { ...r, seen_working: Boolean(r.seen_working) }
@@ -103,10 +106,11 @@ export function createReviewsRepo(db, { clock = systemClock } = {}) {
         repos: db.prepare("SELECT * FROM review_repos ORDER BY repo"),
         repo: db.prepare("SELECT * FROM review_repos WHERE repo = ?"),
         setRepo: db.prepare(
-            `INSERT INTO review_repos (repo, track, auto_review, updated_at)
-             VALUES (@repo, @track, @auto_review, @at)
+            `INSERT INTO review_repos (repo, track, auto_review, only_my_reviews, updated_at)
+             VALUES (@repo, @track, @auto_review, @only_my_reviews, @at)
              ON CONFLICT(repo) DO UPDATE SET track = excluded.track,
                 auto_review = excluded.auto_review,
+                only_my_reviews = excluded.only_my_reviews,
                 updated_at = excluded.updated_at`
         ),
         scanned: db.prepare(
@@ -206,7 +210,7 @@ export function createReviewsRepo(db, { clock = systemClock } = {}) {
          * A given flag wins over the stored one: track off clears
          * auto_review, auto_review on turns track on.
          */
-        setRepo(name, { track, auto_review } = {}) {
+        setRepo(name, { track, auto_review, only_my_reviews } = {}) {
             const cur = this.getRepo(name) || {
                 track: false,
                 auto_review: false,
@@ -223,6 +227,13 @@ export function createReviewsRepo(db, { clock = systemClock } = {}) {
                 repo: name,
                 track: t ? 1 : 0,
                 auto_review: a ? 1 : 0,
+                only_my_reviews: (
+                    only_my_reviews === undefined
+                        ? cur.only_my_reviews
+                        : only_my_reviews
+                )
+                    ? 1
+                    : 0,
                 at: now(),
             })
             return this.getRepo(name)
@@ -244,6 +255,7 @@ export function createReviewsRepo(db, { clock = systemClock } = {}) {
             for (const c of PR_COLUMNS) row[c] = pr[c] ?? null
             row.author_bot = pr.author_bot ? 1 : 0
             row.is_draft = pr.is_draft ? 1 : 0
+            row.is_my_review = pr.is_my_review ? 1 : 0
             row.attempts = pr.attempts || 0
             row.first_seen_at = now()
             st.upsertPr.run(row)

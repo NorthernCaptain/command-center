@@ -34,6 +34,12 @@ describe("repos", () => {
         })
         // nothing given keeps the flags
         expect(repo.setRepo("mobile")).toMatchObject({ track: true })
+        expect(repo.setRepo("mobile", { only_my_reviews: true })).toMatchObject(
+            { only_my_reviews: true }
+        )
+        expect(repo.setRepo("mobile", { auto_review: true })).toMatchObject({
+            only_my_reviews: true,
+        })
         repo.markScanned("mobile", "x".repeat(600))
         expect(repo.getRepo("mobile").error).toHaveLength(500)
         expect(repo.getRepo("mobile").last_scan_at).toBeTruthy()

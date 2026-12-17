@@ -292,6 +292,12 @@ export const MIGRATIONS = [
     `
     ALTER TABLE review_prs ADD COLUMN rerequested_at TEXT;
     `,
+    // 10: per-repository reviewer filter and the last scanned PR membership.
+    `
+    ALTER TABLE review_repos ADD COLUMN only_my_reviews INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE review_prs ADD COLUMN is_my_review INTEGER;
+    UPDATE review_prs SET is_my_review = 1 WHERE first_review_at IS NOT NULL;
+    `,
 ]
 
 /** Apply pending migrations. Returns the resulting schema version. */

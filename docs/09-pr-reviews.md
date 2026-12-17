@@ -1,5 +1,11 @@
 # 9. PR reviews and auto-merge
 
+Each repo in the Repos menu has an optional **Only if I am a reviewer**
+filter. When on, its New list and automatic review queue include only PRs
+where the signed-in GitHub user is currently requested or has submitted a
+review. Previously submitted reviews count so follow-up reviews still work.
+Other PRs remain in All, and manual review requests are still available.
+
 Two features on top of the GitHub integration:
 
 1. **PR reviews**: command center scans the PRs of chosen repos, shows
@@ -17,12 +23,13 @@ Two features on top of the GitHub integration:
 ## Tracking
 
 Every repo from the tree AGENTS.md repo table (the repo picker's list)
-can be tracked. Per repo, two flags (table `review_repos`):
+can be tracked. Per repo, three flags (table `review_repos`):
 
 | Flag          | Meaning                                                     |
 | ------------- | ----------------------------------------------------------- |
 | `track`       | Scan its PRs and show them on the dashboard                 |
 | `auto_review` | Also start a review agent for PRs that need a review (implies `track`) |
+| `only_my_reviews` | Limit New and automatic reviews to PRs where I am a requested or previous reviewer |
 
 Tracked but not auto-reviewed: PRs show up as **New**; Leo reviews them
 by hand on GitHub, and the next scan picks his review up. In an
@@ -262,7 +269,7 @@ From GitHub (source of truth), per PR:
 | --- | --- | --- | --- |
 | GET | `/api/reviews` | `tab` (`new` \| `queued` \| `rejected` \| `approved` \| `all`, default `new`), `q` | `{ prs, counts, stats, settings, me }` |
 | GET | `/api/reviews/repos` | | `{ repos }` |
-| PUT | `/api/reviews/repos/:repo` | `{ track?, auto_review? }` | `{ repo }` |
+| PUT | `/api/reviews/repos/:repo` | `{ track?, auto_review?, only_my_reviews? }` | `{ repo }` |
 | POST | `/api/reviews/scan` | `{ repo? }` | `{ ok: true }` (scan runs in the background) |
 | POST | `/api/reviews/prs/:repo/:number/review` | | `{ run }` |
 | POST | `/api/reviews/prs/:repo/:number/approve` | `{ head_sha }` | `{ ok: true }` (409: not open, new commits, or a review run is open; 502: GitHub unreadable) |
@@ -284,7 +291,7 @@ refetches.
   "decision": "changes_requested", "decided_at": "…", "decided_sha": "abc1234",
   "first_review_at": "…", "attempts": 2,
   "needs_review": "re_review", "eligible": true, "ineligible_reason": null,
-  "tracked_auto": true,
+  "tracked_auto": true, "only_my_reviews": true, "is_my_review": true,
   "run": { "id": 12, "kind": "re_review", "status": "running", "agent_name": "pr-mobile-417",
            "queued_at": "…", "started_at": "…", "finished_at": null,
            "verdict": null, "issues": null, "summary": null, "error": null,
@@ -295,7 +302,8 @@ refetches.
 `needs_review`: `null` | `"new"` | `"re_review"`. `run`: the latest run or
 null; `agent_open`: its herdr workspace is still open (a failed run
 keeps it for a look until "Close agent"). `counts`: `{ new, queued,
-rejected, approved, all }`. Rows also carry `tracked` and `tracked_auto`.
+rejected, approved, all }`. Rows also carry `tracked`, `tracked_auto`,
+`only_my_reviews` and `is_my_review`.
 
 `stats`:
 
@@ -313,7 +321,7 @@ rejected, approved, all }`. Rows also carry `tracked` and `tracked_auto`.
 
 `settings`: `{ poll_minutes, parallel, agent_kind, fallback_kind,
 agent_model, fallback_model, limited, next_kind, next_model }`. `repos[]`:
-`{ name, description, track, auto_review, last_scan_at, open, error }`.
+`{ name, description, track, auto_review, only_my_reviews, last_scan_at, open, error }`.
 
 ## Auto-merge (task PRs)
 

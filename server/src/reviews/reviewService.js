@@ -109,6 +109,7 @@ const UPDATED = "reviews.updated"
 const REVIEWED_BEFORE = "this state was reviewed before"
 /** A queued automatic run cancelled because auto-review went off. */
 const AUTO_OFF = "auto-review switched off"
+const REVIEWER_FILTERED = "reviewer filter"
 const MAX_GONE_LOOKUP = 50
 /** The longest setTimeout delay Node keeps (2^31 - 1 ms). */
 const MAX_TIMER_MS = 2147483647
@@ -328,7 +329,8 @@ export function createReviewService({
      * chain): queue what needs a review, re-key or drop queued runs.
      */
     function syncQueue(repo) {
-        const auto = Boolean((reviews.getRepo(repo) || {}).auto_review)
+        const repoSettings = reviews.getRepo(repo) || {}
+        const auto = Boolean(repoSettings.auto_review)
         const active = new Map(
             reviews
                 .runsByStatus(ACTIVE_RUN_STATUSES)
@@ -348,20 +350,30 @@ export function createReviewService({
         }
         for (const row of reviews.openPrs(repo)) {
             const run = active.get(row.number)
+            // A pre-migration row with no known reviewer waits for a scan.
+            // Keep its queued run, but do not start or create one on guesses.
+            if (repoSettings.only_my_reviews && row.is_my_review == null)
+                continue
             // a queued automatic retry: the stopped agent's partial comment
             // doesn't end it (judged as in claimRun)
             const retry =
                 run && run.status === "queued" && !run.manual && run.retry_of
             const wanted = retry
                 ? retryStillWanted(run, row)
-                : auto && row.needs_review && !ineligibleReason(row)
+                : auto &&
+                  (!repoSettings.only_my_reviews || row.is_my_review) &&
+                  row.needs_review &&
+                  !ineligibleReason(row)
             // reviewed meanwhile (e.g. by hand) or no longer eligible: an
             // automatic run that has not started is dropped
             if (run && run.status === "queued" && !run.manual && !wanted) {
                 reviews.updateRun(run.id, {
                     status: "cancelled",
                     finished_at: now(),
-                    error: "no review needed any more",
+                    error:
+                        repoSettings.only_my_reviews && !row.is_my_review
+                            ? REVIEWER_FILTERED
+                            : "no review needed any more",
                 })
                 continue
             }
@@ -439,7 +451,7 @@ export function createReviewService({
         const cancelled =
             last.status === "cancelled" &&
             last.retry_of &&
-            last.error === AUTO_OFF
+            (last.error === AUTO_OFF || last.error === REVIEWER_FILTERED)
         return limited || cancelled ? last : null
     }
 
@@ -515,8 +527,20 @@ export function createReviewService({
     }
 
     /** Does a listed open PR need its details (again)? */
-    function stale(stored, listed, full) {
+    function stale(stored, listed, full, reviewerOnly, login) {
         if (full || !stored || stored.state !== "OPEN") return true
+        if (reviewerOnly) {
+            const requested = (listed.reviewRequests?.nodes || []).some(
+                (r) =>
+                    r?.requestedReviewer?.login?.toLowerCase() ===
+                    login.toLowerCase()
+            )
+            if (
+                Boolean(requested || stored.first_review_at) !==
+                stored.is_my_review
+            )
+                return true
+        }
         if (stored.updated_at !== listed.updatedAt) return true
         const at = Date.parse(stored.last_scanned_at || "")
         return !Number.isFinite(at) || nowMs() - at >= REFRESH_MS
@@ -580,7 +604,15 @@ export function createReviewService({
             }
         const changed = listed
             .filter((n) => !mine(n))
-            .filter((n) => stale(reviews.getPr(repo, n.number), n, full))
+            .filter((n) =>
+                stale(
+                    reviews.getPr(repo, n.number),
+                    n,
+                    full,
+                    Boolean(reviews.getRepo(repo)?.only_my_reviews),
+                    login
+                )
+            )
             .map((n) => n.number)
         // only a complete list tells which stored-open PRs left it
         const gone = complete
@@ -851,7 +883,13 @@ export function createReviewService({
     /** Does an automatic retry after a usage limit still qualify? */
     function retryStillWanted(run, pr) {
         const repo = reviews.getRepo(run.repo)
-        if (!repo || !repo.track || !repo.auto_review || ineligibleReason(pr))
+        if (
+            !repo ||
+            !repo.track ||
+            !repo.auto_review ||
+            (repo.only_my_reviews && !pr.is_my_review) ||
+            ineligibleReason(pr)
+        )
             return false
         // something to review after our latest word (also after a decision
         // the stopped agent landed: a new head, an answer)
@@ -894,6 +932,7 @@ export function createReviewService({
             repo &&
             repo.track &&
             repo.auto_review &&
+            (!repo.only_my_reviews || pr.is_my_review) &&
             pr.needs_review &&
             !ineligibleReason(pr)
         )
@@ -1183,6 +1222,15 @@ export function createReviewService({
             let unfetched = false
             let reserved = 0
             for (const next of reviews.runsByStatus(["queued"])) {
+                const repo = reviews.getRepo(next.repo)
+                const pr = reviews.getPr(next.repo, next.number)
+                if (
+                    !next.manual &&
+                    repo?.only_my_reviews &&
+                    pr &&
+                    pr.is_my_review == null
+                )
+                    continue
                 const busy = reviews.runsByStatus(SLOT_RUN_STATUSES).length
                 if (busy + reserved >= settings().parallel) break
                 // every allowed kind at its usage limit: the queue waits
@@ -1339,7 +1387,16 @@ export function createReviewService({
         // auto-review switched off meanwhile: no automatic replacement (the
         // state is not spent; syncQueue queues its retry once auto-review
         // is back: droppedRetry)
-        if (!run.manual && !(repo && repo.track && repo.auto_review)) {
+        if (
+            !run.manual &&
+            !(
+                repo &&
+                repo.track &&
+                repo.auto_review &&
+                (!repo.only_my_reviews ||
+                    reviews.getPr(run.repo, run.number)?.is_my_review)
+            )
+        ) {
             finishRun(run, { status: "failed", error: run.error })
             emit()
             return
@@ -1800,6 +1857,7 @@ export function createReviewService({
             decided_at: at,
             decided_sha: headSha,
             first_review_at: pr.first_review_at || at,
+            is_my_review: true,
             attempts: (pr.attempts || 0) + 1,
             needs_review: null,
             trigger_key: null,
@@ -1917,6 +1975,7 @@ export function createReviewService({
                 description: (knownRepo(name) || {}).description || null,
                 track: Boolean(r.track),
                 auto_review: Boolean(r.auto_review),
+                only_my_reviews: Boolean(r.only_my_reviews),
                 last_scan_at: r.last_scan_at || null,
                 open: open.get(name) || 0,
                 error: r.error || null,
@@ -1929,6 +1988,7 @@ export function createReviewService({
             throw new NotFoundError(`repo ${name}`)
         const before = reviews.getRepo(name)
         const after = reviews.setRepo(name, flags)
+        if (after.only_my_reviews && !before?.only_my_reviews) syncQueue(name)
         // auto-review (or tracking) switched off: queued automatic runs go
         if (!after.auto_review)
             for (const r of reviews.runsByStatus(["queued"]))
@@ -1944,7 +2004,8 @@ export function createReviewService({
             after.track &&
             (!before ||
                 !before.track ||
-                (!before.auto_review && after.auto_review))
+                (!before.auto_review && after.auto_review) ||
+                before.only_my_reviews !== after.only_my_reviews)
         )
             bg(scanRepo(name, { full: true }), "review scan")
         return listRepos().find((r) => r.name === name)

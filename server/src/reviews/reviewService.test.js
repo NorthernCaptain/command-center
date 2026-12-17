@@ -667,6 +667,172 @@ describe("auto-review queue", () => {
         await svc.stop()
     })
 
+    test("reviewer-only repos queue requests and earlier reviews, and drop removed requests", async () => {
+        const { svc, reviews, gh } = setup()
+        reviews.setRepo("mobile", { auto_review: true, only_my_reviews: true })
+        const request = {
+            reviewRequests: {
+                nodes: [
+                    {
+                        requestedReviewer: {
+                            __typename: "User",
+                            login: ME.toUpperCase(),
+                        },
+                    },
+                ],
+            },
+        }
+        gh.open.mobile = [
+            node(1, request),
+            node(2),
+            node(3, {
+                reviews: {
+                    nodes: [
+                        mine(
+                            "r3",
+                            "CHANGES_REQUESTED",
+                            "2026-11-04T10:00:00Z",
+                            "old"
+                        ),
+                    ],
+                },
+            }),
+        ]
+        await svc.scanRepo("mobile")
+        expect(reviews.runsByStatus(["queued"]).map((r) => r.number)).toEqual([
+            1, 3,
+        ])
+        expect(reviews.getPr("mobile", 2).is_my_review).toBe(false)
+        gh.open.mobile = [node(1), node(2, request), gh.open.mobile[2]]
+        await svc.scanRepo("mobile")
+        expect(reviews.runsByStatus(["queued"]).map((r) => r.number)).toEqual([
+            3, 2,
+        ])
+        expect(reviews.getPr("mobile", 1).is_my_review).toBe(false)
+        await svc.stop()
+    })
+
+    test("enabling reviewer-only cancels unrelated queued reviews and disabling rescans", async () => {
+        const { svc, reviews, gh } = setup()
+        reviews.setRepo("mobile", { auto_review: true })
+        gh.open.mobile = [
+            node(1),
+            node(2, {
+                reviewRequests: {
+                    nodes: [
+                        {
+                            requestedReviewer: {
+                                __typename: "User",
+                                login: ME,
+                            },
+                        },
+                    ],
+                },
+            }),
+        ]
+        await svc.scanRepo("mobile")
+        expect(reviews.runsByStatus(["queued"]).map((r) => r.number)).toEqual([
+            1, 2,
+        ])
+        svc.setRepo("mobile", { only_my_reviews: true })
+        expect(reviews.runsByStatus(["queued"]).map((r) => r.number)).toEqual([
+            2,
+        ])
+        // Starting and toggling off performs a full scan, including unchanged PRs.
+        svc.start()
+        await svc.idle()
+        gh.graphql.mockClear()
+        svc.setRepo("mobile", { only_my_reviews: false })
+        await svc.idle()
+        expect(
+            gh.graphql.mock.calls.some(([q]) => q.includes("p1: pullRequest"))
+        ).toBe(true)
+        await svc.stop()
+    })
+
+    test("a filtered usage-limit retry is cancelled and can resume when the filter is removed", async () => {
+        const { svc, reviews, gh } = setup()
+        reviews.setRepo("mobile", { auto_review: true })
+        gh.open.mobile = [node(1)]
+        await svc.scanRepo("mobile")
+        const first = reviews.latestRun("mobile", 1)
+        reviews.updateRun(first.id, {
+            status: "failed",
+            started_at: "2026-11-07T11:00:00Z",
+            error: "usage limit (claude): x",
+        })
+        const retry = reviews.createRun({
+            repo: "mobile",
+            number: 1,
+            kind: "new",
+            retry_of: first.id,
+            trigger_key: first.trigger_key,
+        })
+        svc.setRepo("mobile", { only_my_reviews: true })
+        expect(reviews.getRun(retry.id)).toMatchObject({
+            status: "cancelled",
+            error: "reviewer filter",
+        })
+        svc.setRepo("mobile", { only_my_reviews: false })
+        await svc.scanRepo("mobile", { full: true })
+        expect(reviews.latestRun("mobile", 1)).toMatchObject({
+            status: "queued",
+            retry_of: retry.id,
+        })
+        await svc.stop()
+    })
+
+    test("the reviewer filter is rechecked before a queued agent starts", async () => {
+        const { svc, reviews, gh, herdr } = setup()
+        reviews.setRepo("mobile", { auto_review: true })
+        gh.open.mobile = [node(1)]
+        await svc.scanRepo("mobile")
+        const run = reviews.latestRun("mobile", 1)
+        // Simulate the setting changing after the queue was formed.
+        reviews.setRepo("mobile", { only_my_reviews: true })
+        svc.start()
+        await svc.idle()
+        expect(reviews.getRun(run.id).status).toBe("cancelled")
+        expect(herdr.agentStart).not.toHaveBeenCalled()
+        await svc.stop()
+    })
+
+    test("unknown reviewer membership keeps a queued run until GitHub can be scanned", async () => {
+        const { svc, reviews, gh, herdr } = setup()
+        reviews.setRepo("mobile", { auto_review: true })
+        gh.open.mobile = [
+            node(1, {
+                reviewRequests: {
+                    nodes: [
+                        {
+                            requestedReviewer: {
+                                __typename: "User",
+                                login: ME,
+                            },
+                        },
+                    ],
+                },
+            }),
+        ]
+        await svc.scanRepo("mobile")
+        const run = reviews.latestRun("mobile", 1)
+        db.prepare(
+            "UPDATE review_prs SET is_my_review = NULL WHERE repo = ? AND number = ?"
+        ).run("mobile", 1)
+        gh.fail = new Error("offline")
+        svc.setRepo("mobile", { only_my_reviews: true })
+        svc.start()
+        await svc.scanRepo("mobile", { full: true })
+        await svc.idle()
+        expect(reviews.getRun(run.id).status).toBe("queued")
+        expect(herdr.agentStart).not.toHaveBeenCalled()
+        gh.fail = null
+        await svc.scanRepo("mobile", { full: true })
+        await svc.idle()
+        expect(reviews.getRun(run.id).status).toBe("running")
+        await svc.stop()
+    })
+
     test("approved, then new commits with our review requested again: an automatic re-review", async () => {
         const { svc, reviews, gh } = setup()
         reviews.setRepo("mobile", { auto_review: true })
@@ -1787,6 +1953,22 @@ describe("usage limits", () => {
         // a failed run without a replacement: only its agent is closed
         await env.svc.cancelRun(run.id)
         expect(env.reviews.getRun(run.id).status).toBe("failed")
+        await env.svc.stop()
+    })
+
+    test("a running unrelated review hitting a limit is not retried after the reviewer filter is enabled", async () => {
+        const env = await started()
+        env.reviews.setRepo("mobile", { auto_review: true })
+        await env.svc.scanRepo("mobile")
+        await env.svc.idle()
+        const run = env.reviews.latestRun("mobile", 1)
+        expect(run.status).toBe("running")
+        env.svc.setRepo("mobile", { only_my_reviews: true })
+        env.herdr.panes.set(run.agent_name, "Credit balance is too low")
+        await env.svc.monitorTick()
+        await env.svc.idle()
+        expect(env.reviews.getRun(run.id).status).toBe("failed")
+        expect(env.reviews.latestRun("mobile", 1).id).toBe(run.id)
         await env.svc.stop()
     })
 
@@ -3543,6 +3725,7 @@ describe("dashboard operations", () => {
                 description: null,
                 track: true,
                 auto_review: false,
+                only_my_reviews: false,
                 last_scan_at: null,
                 open: 0,
                 error: null,

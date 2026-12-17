@@ -64,6 +64,11 @@ describe("nextFlags", () => {
             auto_review: false,
         })
     })
+    it("reviewer filter changes only that flag", () => {
+        expect(nextFlags(r, "only_my_reviews", true)).toEqual({
+            only_my_reviews: true,
+        })
+    })
 })
 
 function open() {
@@ -112,6 +117,29 @@ describe("ReviewRepos", () => {
             auto_review: true,
         })
         expect(screen.getByLabelText("Auto-review aws-lambda")).toBeChecked()
+    })
+
+    it("saves the reviewer filter per repo", async () => {
+        const f = mockFetch({
+            "GET /api/reviews/repos": { repos: REPOS },
+            "PUT /api/reviews/repos/mobile": ({ body }) => ({
+                repo: { name: "mobile", ...body },
+            }),
+        })
+        renderWithApp(<ReviewRepos />)
+        open()
+        fireEvent.click(
+            await screen.findByLabelText("Only if I am a reviewer mobile")
+        )
+        await waitFor(() =>
+            expect(f.find("PUT", "/api/reviews/repos/mobile")).toHaveLength(1)
+        )
+        expect(f.find("PUT", "/api/reviews/repos/mobile")[0].body).toEqual({
+            only_my_reviews: true,
+        })
+        expect(
+            screen.getByLabelText("Only if I am a reviewer mobile")
+        ).toBeChecked()
     })
 
     it("track off clears auto-review; errors roll back and toast", async () => {
