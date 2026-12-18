@@ -284,8 +284,8 @@ its PR(s) are merged**, the same rule as the Asana task.
    run tests and the review loop until GOOD_TO_GO, commit, push to the PR
    branch, reply to each comment on GitHub (what changed + commit, or why
    not), then `cc_feedback` for each item.
-5. Rounds are gated per PR: a PR's next round waits only for that PR's
-   open round, never for another PR's. When every item is resolved
+5. Each new open feedback round is delivered independently, even when an
+   earlier round on the same PR remains open. When every item is resolved
    (`fixed` / `answered` / `declined` / `no_action`), the status goes back
    to `pr_open`. The watcher
    verifies the agent's claims on the next poll, checking only what that
@@ -347,7 +347,8 @@ artifact's **PR feedback** section:
     (e.g. a review with no open findings) or from the PR author's account
     (its own unmarked comment), with a `note` saying why; never for a
     person's review or a failed check. An open item that needs nothing would
-    otherwise hold back the PR's later rounds and its auto-merge. It needs no
+    otherwise hold back the PR's auto-merge. Later feedback rounds are sent
+    independently. A dismissed item needs no
     commit or reply and is **never re-verified**, so it can't loop. I can flip
     a `no_action` item to `open` from the task page if it was wrong.
   - Verification checks only what the table requires for that kind and

@@ -6,6 +6,7 @@
 import { render, screen } from "@testing-library/react"
 import Bars, { barLayout } from "./Bars.jsx"
 import Donut, { donutArcs } from "./Donut.jsx"
+import RepositoryBars from "./RepositoryBars.jsx"
 
 describe("donutArcs", () => {
     it("splits the ring by share and skips empty segments", () => {
@@ -18,6 +19,47 @@ describe("donutArcs", () => {
     it("no data: no arcs", () => {
         expect(donutArcs([{ value: 0 }, { value: NaN }])).toEqual([])
         expect(donutArcs([])).toEqual([])
+    })
+})
+
+describe("RepositoryBars", () => {
+    const series = [
+        { key: "approved", label: "Approved", color: "green" },
+        { key: "changes", label: "Changes", color: "red" },
+    ]
+
+    it("scales values across repositories and treats missing values as zero", () => {
+        const { container } = render(
+            <RepositoryBars
+                repositories={[
+                    { repo: "first", approved: 4, changes: 2 },
+                    { repo: "second", approved: 1 },
+                ]}
+                series={series}
+            />
+        )
+        expect(screen.getByLabelText("second · Changes: 0")).toBeInTheDocument()
+        expect(
+            [...container.querySelectorAll(".rv-repo-bar")].map(
+                (bar) => bar.style.width
+            )
+        ).toEqual(["100%", "50%", "25%", "0%"])
+        expect(screen.getByText("Approved")).toBeInTheDocument()
+        expect(screen.getByText("Changes")).toBeInTheDocument()
+    })
+
+    it("renders zero-width bars when all values are zero", () => {
+        const { container } = render(
+            <RepositoryBars
+                repositories={[{ repo: "empty", approved: 0, changes: 0 }]}
+                series={series}
+            />
+        )
+        expect(
+            [...container.querySelectorAll(".rv-repo-bar")].map(
+                (bar) => bar.style.width
+            )
+        ).toEqual(["0%", "0%"])
     })
 })
 
@@ -114,5 +156,24 @@ describe("barLayout / Bars", () => {
             />
         )
         expect(screen.getByText("7")).toBeInTheDocument()
+    })
+    it("shows values above bars with room above the tallest bar", () => {
+        const { container } = render(
+            <Bars
+                data={[{ week: "x", a: 10, b: 0 }]}
+                series={series}
+                labelKey="week"
+                label="Weekly reviews"
+                showValues
+            />
+        )
+        expect(
+            [...container.querySelectorAll(".bars-value")].map(
+                (n) => n.textContent
+            )
+        ).toEqual(["10", "0"])
+        expect(
+            Number(container.querySelector(".bars-value").getAttribute("y"))
+        ).toBeGreaterThan(0)
     })
 })

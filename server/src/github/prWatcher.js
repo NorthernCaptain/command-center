@@ -10,11 +10,9 @@
 //  1. discovery + claim for every pending deliverable
 //  2. per claimed PR: new feedback items (deterministic classification),
 //     verification of agent-resolved items, merge / close, pr_watch row
-//  3. rounds: new items join the queued round while a delivered round is
-//     still open; otherwise they start a new round. Rounds are numbered per
-//     task but gated per PR: a PR's oldest open round is sent unless it was
-//     already sent for that PR, so feedback on one PR never waits for
-//     another PR's open round
+//  3. rounds: new items join an unsealed round, otherwise they start a new
+//     round. Deliver each open, unattempted PR round independently, so an
+//     unresolved older item never hides new feedback.
 //  4. close condition (fresh discovery, then enqueueCloseOut)
 //
 // Every operation on one task runs through a per-task queue, so a poll, a
@@ -32,11 +30,7 @@ import {
     openManual,
 } from "../contracts/lifecycle.js"
 import { enqueueCloseOut as defaultEnqueueCloseOut } from "../agent/jobs/close_out.js"
-import {
-    currentRound,
-    feedbackDedupeKey,
-    hasAgentMarker,
-} from "../contracts/feedback.js"
+import { feedbackDedupeKey, hasAgentMarker } from "../contracts/feedback.js"
 import { AppError, NotFoundError } from "../util/errors.js"
 import { systemClock } from "../util/clock.js"
 import { nullLogger } from "../util/logger.js"
@@ -1089,8 +1083,7 @@ export function createPrWatcher({
 
     /**
      * PR rounds whose prompt reached a final outcome: delivered (sent /
-     * queued) or failed (failed/uncertain, never auto-resent). Either way
-     * the round is "in progress" for that PR until its items are resolved.
+     * queued) or failed (failed/uncertain, never auto-resent).
      */
     const attemptedPrRounds = (taskId) =>
         prRoundsWith(taskId, [ROUND_EVENT, ROUND_FAILED_EVENT])
@@ -1099,35 +1092,25 @@ export function createPrWatcher({
     const covers = (set, pr, round) =>
         set.has(attemptKey(pr, round)) || set.has(attemptKey(ANY_PR, round))
 
-    /**
-     * The open work per PR: each PR's current round (its oldest open one)
-     * with that round's open actionable items, and whether the round was
-     * already attempted for that PR. Sorted by round, then PR.
-     */
-    async function prRounds(taskId, items) {
+    /** Every open PR/round, oldest first, including later rounds of a PR. */
+    async function allOpenPrRounds(taskId, items) {
         const attempted = await attemptedPrRounds(taskId)
-        const open = items.filter((i) => i.actionable && i.status === "open")
-        return [...new Set(open.map((i) => i.pr))]
-            .map((pr) => {
-                const round = currentRound(items, pr)
-                return {
-                    pr,
-                    round,
-                    list: open.filter((i) => i.pr === pr && i.round === round),
-                    attempted: covers(attempted, pr, round),
-                }
-            })
-            .sort((a, b) => a.round - b.round || a.pr.localeCompare(b.pr))
-    }
-
-    /** [{ pr, round, list }] grouped by round: Map round -> items. */
-    function byRound(work) {
-        const out = new Map()
-        for (const w of work) {
-            if (!out.has(w.round)) out.set(w.round, [])
-            out.get(w.round).push(...w.list)
+        const groups = new Map()
+        for (const item of items) {
+            if (!item.actionable || item.status !== "open") continue
+            const key = attemptKey(item.pr, item.round)
+            if (!groups.has(key))
+                groups.set(key, {
+                    pr: item.pr,
+                    round: item.round,
+                    list: [],
+                    attempted: covers(attempted, item.pr, item.round),
+                })
+            groups.get(key).list.push(item)
         }
-        return out
+        return [...groups.values()].sort(
+            (a, b) => a.round - b.round || a.pr.localeCompare(b.pr)
+        )
     }
 
     /**
@@ -1351,15 +1334,17 @@ export function createPrWatcher({
     }
 
     /**
-     * Per PR: deliver its current (oldest open) round unless that round was
-     * already sent for it; a PR whose sent round is still open waits, the
-     * others do not. Returns the lowest round delivered, or null.
+     * Deliver each unattempted open PR round, even when an older round is
+     * still open. A failed or uncertain attempt is not resent automatically.
+     * Returns the lowest round delivered, or null.
      */
     async function maybeDeliver(taskId, summary) {
         const items = await liveFeedback(taskId)
-        const due = (await prRounds(taskId, items)).filter((w) => !w.attempted)
+        const due = (await allOpenPrRounds(taskId, items)).filter(
+            (w) => !w.attempted
+        )
         let first = null
-        for (const [round, list] of byRound(due)) {
+        for (const { round, list } of due) {
             const res = await deliverRound(taskId, round, list, summary)
             if (res.outcome !== "delivered") continue
             if (first === null) first = round
@@ -1369,9 +1354,8 @@ export function createPrWatcher({
     }
 
     /**
-     * Leo's "Address feedback" click. Goes through the same round queue as
-     * the automatic delivery, per PR: each PR's oldest open round (its later
-     * rounds keep waiting), sealed before its prompt is persisted. A PR
+     * Leo's "Address feedback" click takes all open PR rounds,
+     * sealed before their prompts are persisted. A PR
      * round that was already sent (or failed) is sent again under a fresh
      * key, because the click is an explicit request.
      * @returns {Promise<{ round, rounds, resent,
@@ -1383,7 +1367,7 @@ export function createPrWatcher({
         return serial(id, async () => {
             const summary = { errors: [] }
             const items = await liveFeedback(id)
-            const work = await prRounds(id, items)
+            const work = await allOpenPrRounds(id, items)
             if (!work.length)
                 throw new AppError(
                     "no_open_feedback",
@@ -1391,13 +1375,11 @@ export function createPrWatcher({
                     { status: 409 }
                 )
             const outcomes = []
-            for (const [round, list] of byRound(
-                work.filter((w) => !w.attempted)
-            ))
+            for (const { round, list } of work.filter((w) => !w.attempted))
                 outcomes.push(await deliverRound(id, round, list, summary))
             const again = work.filter((w) => w.attempted)
             const stamp = clock.now().getTime()
-            for (const [round, list] of byRound(again)) {
+            for (const { round, list } of again) {
                 const res = await deliverItems(
                     id,
                     list,
@@ -1442,7 +1424,7 @@ export function createPrWatcher({
         })
     }
 
-    /** Append new items; they join the queued round when there is one. */
+    /** Append new items to the latest unsealed round, or start a new round. */
     async function recordItems(taskId, fresh) {
         if (!fresh.length) return 0
         const items = await store.listFeedback(taskId)
@@ -1652,15 +1634,10 @@ export function createPrWatcher({
         const items = (await store.listFeedback(taskId)).filter(
             (i) => !handled.has(i.id)
         )
-        const round = currentRound(items, d.pr)
-        if (round === null) return
-        const list = items.filter(
-            (i) =>
-                i.pr === d.pr &&
-                i.actionable &&
-                i.status === "open" &&
-                i.round === round
+        const work = (await allOpenPrRounds(taskId, items)).filter(
+            (w) => w.pr === d.pr
         )
+        if (!work.length) return
         await mutateTask(
             taskId,
             (task) =>
@@ -1668,30 +1645,32 @@ export function createPrWatcher({
             { reason: `PR reopened with open feedback: ${d.pr}` }
         )
         const stamp = clock.now().getTime()
-        const res = await deliverItems(
-            taskId,
-            list,
-            round,
-            (pr) => `resume-${prKey(pr)}-${round}-${stamp}`,
-            summary
-        )
-        // unwired: nothing was queued; the next poll's maybeDeliver retries
-        if (res.outcome === "unwired") return
-        const ids = list.map((i) => i.id)
-        // blocked: the prompt waits in the outbox under the resume key
-        await store.appendEvent(
-            taskId,
-            res.outcome === "failed"
-                ? {
-                      type: ROUND_FAILED_EVENT,
-                      data: { round, items: ids, error: res.error },
-                  }
-                : {
-                      type: ROUND_EVENT,
-                      data: { round, items: ids, via: "pr_reopened" },
-                  },
-            ACTOR
-        )
+        for (const { round, list } of work) {
+            const res = await deliverItems(
+                taskId,
+                list,
+                round,
+                (pr) => `resume-${prKey(pr)}-${round}-${stamp}`,
+                summary
+            )
+            // unwired: nothing was queued; the next poll retries
+            if (res.outcome === "unwired") continue
+            const ids = list.map((i) => i.id)
+            // blocked: the prompt waits in the outbox under the resume key
+            await store.appendEvent(
+                taskId,
+                res.outcome === "failed"
+                    ? {
+                          type: ROUND_FAILED_EVENT,
+                          data: { round, items: ids, error: res.error },
+                      }
+                    : {
+                          type: ROUND_EVENT,
+                          data: { round, items: ids, via: "pr_reopened" },
+                      },
+                ACTOR
+            )
+        }
         emit("feedback.updated", taskId)
     }
 
@@ -2929,8 +2908,8 @@ export function createPrWatcher({
 
     /**
      * Leo: an open item needs no action (e.g. the agent's own comment, a
-     * bot's review with no findings). It stops holding back the PR's later
-     * rounds and its auto-merge: the task settles, the next round goes out,
+     * bot's review with no findings). It no longer holds auto-merge:
+     * the task may settle,
      * and the task is polled again right away (auto-merge decides there).
      */
     async function dismissItem(taskId, itemId, { note = null } = {}) {
@@ -2969,7 +2948,7 @@ export function createPrWatcher({
         return out
     }
 
-    /** cc_feedback resolved every item of a round: settle + next round. */
+    /** cc_feedback resolved a round: settle and deliver unattempted rounds. */
     function roundResolved(taskId) {
         const id = Number(taskId)
         return serial(id, async () => {

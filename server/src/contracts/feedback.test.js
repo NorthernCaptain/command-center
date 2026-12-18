@@ -6,7 +6,6 @@
 import {
     AGENT_MARKER,
     agentMayDismiss,
-    currentRound,
     feedbackDedupeKey,
     hasAgentMarker,
     parsePrUrl,
@@ -57,23 +56,5 @@ describe("feedback helpers", () => {
         expect(feedbackDedupeKey(PR, 2)).toBe("round-aws-lambda-812-2")
         expect(() => feedbackDedupeKey("nope", 1)).toThrow(/not a GitHub PR/)
         expect(() => feedbackDedupeKey(PR, 0)).toThrow(/invalid feedback round/)
-    })
-
-    test("currentRound is the oldest round with an open actionable item", () => {
-        const items = [
-            { pr: PR, round: 1, status: "fixed", actionable: true },
-            { pr: PR, round: 2, status: "open", actionable: true },
-            { pr: PR, round: 3, status: "open", actionable: true },
-            { pr: PR, round: 1, status: "open", actionable: false },
-            {
-                pr: "https://github.com/acme/x/pull/1",
-                round: 1,
-                status: "open",
-                actionable: true,
-            },
-        ]
-        expect(currentRound(items, PR)).toBe(2)
-        expect(currentRound([], PR)).toBeNull()
-        expect(currentRound(undefined, PR)).toBeNull()
     })
 })

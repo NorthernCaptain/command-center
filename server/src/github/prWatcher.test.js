@@ -1664,22 +1664,24 @@ describe("feedback rounds", () => {
         expect(workerService.deliver).toHaveBeenCalledTimes(1)
     })
 
-    test("queued round is delivered after roundResolved", async () => {
+    test("later rounds are delivered once while earlier feedback remains open", async () => {
         const { gh, watcher, workerService } = await claimedSetup()
         gh.prs[`${REPO}#812`] = fullPr()
         gh.rcs[`${REPO}#812`] = [rc(1001)]
         await watcher.pollTask(1)
         expect(workerService.deliver).toHaveBeenCalledTimes(1)
 
-        // new comments while round 1 is open: queued round 2
+        // new comments while round 1 is open: each new round is delivered
         gh.rcs[`${REPO}#812`] = [rc(1001), rc(1002)]
         await watcher.pollTask(1)
         gh.rcs[`${REPO}#812`] = [rc(1001), rc(1002), rc(1003)]
         await watcher.pollTask(1)
         let items = await feedback()
         expect(items["gh-rc-1002"].round).toBe(2)
-        expect(items["gh-rc-1003"].round).toBe(2)
-        expect(workerService.deliver).toHaveBeenCalledTimes(1)
+        expect(items["gh-rc-1003"].round).toBe(3)
+        expect(workerService.deliver).toHaveBeenCalledTimes(3)
+        await watcher.pollTask(1)
+        expect(workerService.deliver).toHaveBeenCalledTimes(3)
 
         // agent resolves round 1
         await resolve("gh-rc-1001", {
@@ -1689,10 +1691,10 @@ describe("feedback rounds", () => {
         const res = await watcher.roundResolved(1)
         expect(res).toEqual({
             status: "pr_feedback",
-            delivered_round: 2,
+            delivered_round: null,
             errors: [],
         })
-        expect(workerService.deliver).toHaveBeenCalledTimes(2)
+        expect(workerService.deliver).toHaveBeenCalledTimes(3)
         expect(workerService.deliver.mock.calls[1][2]).toEqual({
             reason: "pr_feedback",
             dedupeKey: "round-aws-lambda-812-2",
@@ -1777,15 +1779,16 @@ describe("feedback rounds", () => {
             expect(task.flags.error).toBe(
                 `Feedback prompt not delivered: ${message}`
             )
-            // new items queue behind the failed round
+            // new items are delivered despite the failed older round
             gh.rcs[`${REPO}#812`] = [rc(1001), rc(1002)]
             await watcher.pollTask(1)
             expect((await feedback())["gh-rc-1002"].round).toBe(2)
-            expect(workerService.deliver).toHaveBeenCalledTimes(1)
+            expect(workerService.deliver).toHaveBeenCalledTimes(2)
             // Leo retried via Address feedback, the agent resolved round 1
             await resolve("gh-rc-1001", { status: "answered", reply_url: "r" })
             const res = await watcher.roundResolved(1)
-            expect(res.delivered_round).toBe(2)
+            expect(res.delivered_round).toBeNull()
+            expect(workerService.deliver).toHaveBeenCalledTimes(2)
         }
     )
 
@@ -1822,30 +1825,36 @@ describe("feedback rounds", () => {
         let items = await feedback()
         expect(items["gh-rc-1001"].round).toBe(1)
         expect(items["gh-rc-1002"].round).toBe(2)
-        // the retry targets round 1 only (same key), seal not duplicated
+        // round 1 is retried with its key and round 2 is separately queued
         expect(deliver.mock.calls.map((c) => c[2].dedupeKey)).toEqual([
             "round-aws-lambda-812-1",
             "round-aws-lambda-812-1",
+            "round-aws-lambda-812-2",
         ])
-        expect(await eventsOf("feedback_round_sealed")).toHaveLength(1)
+        expect(await eventsOf("feedback_round_sealed")).toHaveLength(2)
 
         // the agent unblocks: round 1 goes out with its original items
         agent = "idle"
         const s3 = await watcher.pollTask(1)
         expect(s3.delivered_round).toBe(1)
-        expect(sent).toHaveLength(1)
+        expect(sent).toHaveLength(2)
         expect(sent[0].key).toBe("round-aws-lambda-812-1")
         expect(sent[0].text).toContain("gh-rc-1001")
         expect(sent[0].text).not.toContain("gh-rc-1002")
+        expect(sent[1].key).toBe("round-aws-lambda-812-2")
+        expect(sent[1].text).toContain("gh-rc-1002")
         const delivered = await eventsOf("feedback_round_delivered")
-        expect(delivered.map((e) => e.data)).toEqual([
-            { round: 1, items: ["gh-rc-1001"] },
-        ])
+        expect(delivered.map((e) => e.data)).toEqual(
+            expect.arrayContaining([
+                { round: 1, items: ["gh-rc-1001"] },
+                { round: 2, items: ["gh-rc-1002"] },
+            ])
+        )
 
-        // round 2 waits for round 1, then is delivered with its own key
+        // resolving round 1 does not resend round 2
         await resolve("gh-rc-1001", { status: "answered", reply_url: "r" })
         const res = await watcher.roundResolved(1)
-        expect(res.delivered_round).toBe(2)
+        expect(res.delivered_round).toBeNull()
         expect(sent).toHaveLength(2)
         expect(sent[1].key).toBe("round-aws-lambda-812-2")
         expect(sent[1].text).toContain("gh-rc-1002")
@@ -1910,7 +1919,7 @@ describe("feedback rounds", () => {
         ).toEqual(["round-aws-lambda-812-1", "round-aws-lambda-812-1"])
     })
 
-    test("addressFeedback: oldest round only, sealed first, later comments start a new round", async () => {
+    test("addressFeedback: all open rounds are available to resend", async () => {
         const { gh, watcher, workerService } = await claimedSetup()
         workerService.deliver.mockResolvedValue({ status: "blocked" })
         gh.prs[`${REPO}#812`] = fullPr()
@@ -1928,23 +1937,40 @@ describe("feedback rounds", () => {
         expect(workerService.deliver.mock.calls[0][2].dedupeKey).toBe(
             "round-aws-lambda-812-1"
         )
-        // new comments now land in round 2 and wait for round 1
+        // new comments land in round 2 and are delivered immediately
         gh.rcs[`${REPO}#812`] = [rc(1001), rc(1002)]
         await watcher.pollTask(1)
         expect((await feedback())["gh-rc-1002"].round).toBe(2)
-        expect(workerService.deliver).toHaveBeenCalledTimes(1)
-        // a second click re-sends round 1 under a fresh key
+        expect(workerService.deliver).toHaveBeenCalledTimes(2)
+        // a second click re-sends both rounds under fresh keys
         clock.set("2026-11-07T13:00:00.000Z")
         const again = await watcher.addressFeedback(1)
         expect(again).toMatchObject({ round: 1, resent: true })
-        expect(workerService.deliver.mock.calls[1][2].dedupeKey).toMatch(
+        expect(workerService.deliver.mock.calls[2][2].dedupeKey).toMatch(
             /^manual-aws-lambda-812-1-\d+$/
         )
-        expect(workerService.deliver.mock.calls[1][1]).toContain("gh-rc-1001")
-        expect(workerService.deliver.mock.calls[1][1]).not.toContain(
-            "gh-rc-1002"
-        )
-        expect(await eventsOf("feedback_round_resent")).toHaveLength(1)
+        expect(workerService.deliver.mock.calls[2][1]).toContain("gh-rc-1001")
+        expect(workerService.deliver.mock.calls[3][1]).toContain("gh-rc-1002")
+        expect(await eventsOf("feedback_round_resent")).toHaveLength(2)
+    })
+
+    test("addressFeedback retries a failed later round despite an older open item", async () => {
+        const { gh, watcher, workerService } = await claimedSetup()
+        gh.prs[`${REPO}#812`] = fullPr()
+        gh.rcs[`${REPO}#812`] = [rc(1001)]
+        await watcher.pollTask(1)
+        workerService.deliver.mockResolvedValueOnce({
+            status: "failed",
+            error: "offline",
+        })
+        gh.rcs[`${REPO}#812`] = [rc(1001), rc(1002)]
+        await watcher.pollTask(1)
+        expect(await eventsOf("feedback_round_failed")).toHaveLength(1)
+        await watcher.pollTask(1)
+        expect(workerService.deliver).toHaveBeenCalledTimes(2)
+        await watcher.addressFeedback(1)
+        expect(workerService.deliver).toHaveBeenCalledTimes(4)
+        expect(workerService.deliver.mock.calls[3][1]).toContain("gh-rc-1002")
     })
 
     test("addressFeedback: nothing open is a 409; failed / unwired report it", async () => {
@@ -2038,7 +2064,7 @@ describe("feedback rounds", () => {
     const rc2 = (id) => rc(id, { html_url: `${PR2_URL}#discussion_r${id}` })
     const keys = (ws) => ws.deliver.mock.calls.map((c) => c[2].dedupeKey)
 
-    test("rounds are gated per PR: one PR's open round does not hold another PR's feedback", async () => {
+    test("one PR's open round does not hold another PR's feedback", async () => {
         const { gh, watcher, workerService } = await twoPrSetup()
         gh.rcs[`${REPO}#812`] = [rc(1001)]
         gh.rcs[`${REPO2}#44`] = [rc2(2001)]
@@ -2071,19 +2097,19 @@ describe("feedback rounds", () => {
             "round-infrastructure-44-1",
             "round-infrastructure-44-2",
         ])
-        // a new comment on REPO waits for REPO's round 1 (now round 3)
+        // a new comment on REPO is sent despite its open round 1
         gh.rcs[`${REPO}#812`] = [rc(1001), rc(1002)]
         await watcher.pollTask(1)
         expect((await feedback())["gh-rc-1002"].round).toBe(3)
-        expect(workerService.deliver).toHaveBeenCalledTimes(3)
-        // REPO's round 1 settled: its round 3 goes out
+        expect(workerService.deliver).toHaveBeenCalledTimes(4)
+        // REPO's round 1 settled: round 3 is not resent
         await resolve("gh-rc-1001", { status: "answered", reply_url: "r" })
         const next = await watcher.roundResolved(1)
-        expect(next.delivered_round).toBe(3)
+        expect(next.delivered_round).toBeNull()
         expect(keys(workerService).at(-1)).toBe("round-aws-lambda-812-3")
     })
 
-    test("a round queued for two PRs goes out for the PR that is free", async () => {
+    test("a round queued for two PRs goes out for both", async () => {
         const { gh, watcher, workerService } = await twoPrSetup()
         gh.rcs[`${REPO}#812`] = [rc(1001)]
         await watcher.pollTask(1)
@@ -2096,12 +2122,13 @@ describe("feedback rounds", () => {
         expect(items["gh-rc-2001"].round).toBe(2)
         expect(keys(workerService)).toEqual([
             "round-aws-lambda-812-1",
+            "round-aws-lambda-812-2",
             "round-infrastructure-44-2",
         ])
-        // REPO's round 1 settled: REPO's part of round 2 follows
+        // REPO's round 1 settled: neither part is resent
         await resolve("gh-rc-1001", { status: "answered", reply_url: "r" })
         await watcher.roundResolved(1)
-        expect(keys(workerService).at(-1)).toBe("round-aws-lambda-812-2")
+        expect(keys(workerService).at(-1)).toBe("round-infrastructure-44-2")
         expect(workerService.deliver).toHaveBeenCalledTimes(3)
     })
 
@@ -2128,7 +2155,7 @@ describe("feedback rounds", () => {
         expect(await eventsOf("feedback_round_resent")).toHaveLength(1)
     })
 
-    test("reopen in a round sealed only for another PR waits for its own PR's queue", async () => {
+    test("reopen in a round sealed only for another PR is delivered", async () => {
         const { gh, watcher, workerService } = await twoPrSetup()
         gh.rcs[`${REPO}#812`] = [rc(1001)]
         await watcher.pollTask(1)
@@ -2142,11 +2169,11 @@ describe("feedback rounds", () => {
             "round-aws-lambda-812-1",
             "round-infrastructure-44-2",
         ])
-        // Leo reopens the LGTM: REPO's round 1 is still open, so it waits
+        // Leo reopens the LGTM: REPO's round 1 does not hold it
         const res = await watcher.reopenItem(1, "gh-ic-70")
         expect(res.item.round).toBe(2)
-        expect(workerService.deliver).toHaveBeenCalledTimes(2)
-        // REPO's round 1 settled: REPO's round 2 carries the reopened item
+        expect(workerService.deliver).toHaveBeenCalledTimes(3)
+        // REPO's round 1 settled: the reopened item is not resent
         await resolve("gh-rc-1001", { status: "answered", reply_url: "r" })
         await watcher.roundResolved(1)
         const last = workerService.deliver.mock.calls.at(-1)
@@ -4076,7 +4103,7 @@ describe("dismissItem", () => {
         })
     })
 
-    test("an open item no longer holds back the PR's next round", async () => {
+    test("dismissing an open item does not resend an already delivered later round", async () => {
         const { gh, watcher, workerService } = await claimedSetup()
         // round 1: the agent's own report (from the PR author's account)
         gh.prs[`${REPO}#812`] = fullPr({
@@ -4090,10 +4117,10 @@ describe("dismissItem", () => {
         })
         await watcher.pollTask(1)
         expect(workerService.deliver).toHaveBeenCalledTimes(1)
-        // a reviewer's comment arrives: round 2 waits behind round 1
+        // a reviewer's comment arrives: round 2 goes out immediately
         gh.rcs[`${REPO}#812`] = [rc(1002)]
         await watcher.pollTask(1)
-        expect(workerService.deliver).toHaveBeenCalledTimes(1)
+        expect(workerService.deliver).toHaveBeenCalledTimes(2)
 
         await clock.advance(60000)
         const checkedAt = () =>
@@ -4108,7 +4135,7 @@ describe("dismissItem", () => {
         })
         expect((await feedback())["gh-ic-71"].status).toBe("no_action")
         expect(await eventsOf("feedback_dismissed")).toHaveLength(1)
-        // round 2 goes out now
+        // round 2 was already sent and is not sent twice
         expect(workerService.deliver).toHaveBeenCalledTimes(2)
         expect(workerService.deliver.mock.calls[1][2].dedupeKey).toBe(
             "round-aws-lambda-812-2"
@@ -4234,6 +4261,30 @@ describe("PR closed and reopened (real outbox)", () => {
         gh.prs[`${REPO}#812`] = closedPr()
         await watcher.pollTask(1)
         expect(w.outbox.pending(1)).toHaveLength(0)
+    })
+
+    test("all queued rounds cancelled by closing are restored on reopen", async () => {
+        const w = outboxWorker()
+        const { gh, watcher } = await claimedSetup({
+            opts: { workerService: w },
+        })
+        gh.prs[`${REPO}#812`] = fullPr()
+        gh.rcs[`${REPO}#812`] = [rc(1001)]
+        await watcher.pollTask(1)
+        gh.rcs[`${REPO}#812`] = [rc(1001), rc(1002)]
+        await watcher.pollTask(1)
+        expect(w.outbox.pending(1)).toHaveLength(2)
+        gh.prs[`${REPO}#812`] = closedPr()
+        await watcher.pollTask(1)
+        expect(w.outbox.pending(1)).toHaveLength(0)
+        gh.prs[`${REPO}#812`] = fullPr()
+        await watcher.pollTask(1)
+        expect(w.outbox.pending(1).map((r) => r.dedupe_key)).toEqual([
+            expect.stringMatching(/^resume-aws-lambda-812-1-\d+$/),
+            expect.stringMatching(/^resume-aws-lambda-812-2-\d+$/),
+        ])
+        await watcher.pollTask(1)
+        expect(w.outbox.pending(1)).toHaveLength(2)
     })
 
     test("a blocked round cancelled by the close is sent on reopen", async () => {

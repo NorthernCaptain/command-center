@@ -15,7 +15,7 @@
 // internal do*/flush helpers assume they already run on it.
 
 import { enqueueOnce, errMessage } from "../agent/jobs/util.js"
-import { currentRound, feedbackDedupeKey } from "../contracts/feedback.js"
+import { feedbackDedupeKey } from "../contracts/feedback.js"
 import { canCreatePr, canTransition, prClosed } from "../contracts/lifecycle.js"
 import { WORKER_KINDS } from "../contracts/schemas.js"
 import {
@@ -1928,37 +1928,32 @@ export function createWorkerService({
     }
 
     /**
-     * "Address feedback": per PR, the OLDEST round with open actionable items
-     * (later rounds wait for it). A prompt already queued under the shared
+     * "Address feedback": each PR round with open actionable items.
+     * A prompt already queued under the shared
      * dedupe key is reused; a never-delivered round is sent under that key
      * (so the watcher will not send it again); a round already delivered is
      * re-sent without a key (Leo asked for it explicitly).
      */
     async function feedbackDeliveries(task) {
         const all = (await store.listFeedback(task.id)) || []
-        const prs = [
-            ...new Set(
-                all
-                    .filter((i) => i.status === "open" && i.actionable)
-                    .map((i) => i.pr)
-            ),
-        ]
-        if (!prs.length)
+        const groups = new Map()
+        for (const item of all) {
+            if (item.status !== "open" || !item.actionable) continue
+            const key = `${item.pr}\n${item.round}`
+            if (!groups.has(key))
+                groups.set(key, { pr: item.pr, round: item.round, items: [] })
+            groups.get(key).items.push(item)
+        }
+        if (!groups.size)
             throw conflict(
                 "no_open_feedback",
                 `T-${task.id} has no open feedback`
             )
         const rows = await outbox.list(task.id, { limit: 500 })
         const out = []
-        for (const pr of prs) {
-            const round = currentRound(all, pr)
-            const items = all.filter(
-                (i) =>
-                    i.pr === pr &&
-                    i.round === round &&
-                    i.status === "open" &&
-                    i.actionable
-            )
+        for (const { pr, round, items } of [...groups.values()].sort(
+            (a, b) => a.round - b.round
+        )) {
             let key = null
             try {
                 key = feedbackDedupeKey(pr, round)

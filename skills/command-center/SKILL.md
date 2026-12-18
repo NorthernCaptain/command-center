@@ -149,7 +149,7 @@ staged changes], checks)`. Stop and wait. If the answer is `ok: false`
   review bodies) ends with the line `<!-- cc-agent -->`, which GitHub hides.
   You post from Leo's account: without the line the PR watcher takes your
   comment for Leo's review input, sends it back to you as feedback, and the
-  open item holds back the PR's later review rounds.
+  open item holds back auto-merge and the return to `pr_open`.
 - Cleanup of folders only when Leo says "clean".
 
 ## PR feedback
@@ -190,8 +190,9 @@ comments from yours (same account), so that part is on you: a comment of
 Leo's that asks for something is review input, never `no_action`. Leo is
 notified when you set a comment from his account to `no_action`, sees the
 note and can reopen the item.
-Don't leave such an item open for Leo: an open item holds back the PR's
-later rounds and its auto-merge. Only `open` items can be resolved. The watcher
+Don't leave such an item open for Leo: an open item holds back auto-merge and
+the return to `pr_open`. Later rounds are delivered independently. Only `open`
+items can be resolved. The watcher
 verifies your claims on its next poll (commit on the PR, reply present,
 check green) and reopens items that fail.
 

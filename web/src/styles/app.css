@@ -3713,6 +3713,39 @@ textarea.chatbar-input {
     min-width: 0;
 }
 
+.rv-chart-fill {
+    display: flex;
+    flex-direction: column;
+}
+
+.rv-chart-fill > .chart {
+    flex: 1;
+    min-height: 0;
+}
+
+.rv-chart-fill > .bars {
+    display: flex;
+    flex-direction: column;
+}
+
+.rv-chart-fill .bars-svg {
+    flex: 1;
+    min-height: 130px;
+    height: 0;
+}
+
+.rv-chart-fill > .donut {
+    justify-content: center;
+}
+
+.rv-chart-fill .donut-svg {
+    flex: 0 1 48%;
+    width: 48%;
+    max-width: 240px;
+    height: auto;
+    aspect-ratio: 1;
+}
+
 .rv-chart-title {
     margin: 0 0 10px;
     font-size: 14px;
@@ -3800,6 +3833,38 @@ textarea.chatbar-input {
     fill: var(--text-faint);
     font-family: var(--font-mono);
     font-size: 9px;
+}
+
+.bars-value {
+    fill: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 7px;
+}
+
+.rv-repo-bars {
+    display: grid;
+    gap: 10px;
+}
+
+.rv-repo-bar-name {
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.rv-repo-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font: 11px var(--font-mono);
+}
+
+.rv-repo-bar-track {
+    flex: 1;
+    min-width: 0;
+}
+.rv-repo-bar {
+    height: 8px;
+    border-radius: 2px;
 }
 
 .rv-authors {

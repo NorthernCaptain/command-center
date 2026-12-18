@@ -1259,7 +1259,7 @@ export function createAgentTools({
                 },
                 actor
             )
-            // rounds are gated per PR: this PR's part of the round
+            // Determine whether this PR's part of the round is resolved.
             const round = items
                 .filter((i) => i.round === item.round && i.pr === item.pr)
                 .map((i) => (i.id === item.id ? saved : i))

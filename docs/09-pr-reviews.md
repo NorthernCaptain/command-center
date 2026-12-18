@@ -229,7 +229,8 @@ From GitHub (source of truth), per PR:
 - Stats (last 30 days unless noted): approvals and change requests by us,
   approvals by attempt (1st / 2nd / 3rd / 4th+, pie), weekly reviews
   (8 weeks, bars), median time from PR open to our first review, average
-  attempts to approval, waiting / in review / queued now, top authors.
+  attempts to approval, waiting / in review / queued now, top authors,
+  and approvals and change requests by repository (chart and table).
 - Tabs:
   - **New**: what waits for Leo: open, not draft, in a tracked repo, needs
     a review (new or re-review) and has no review run in flight
@@ -315,7 +316,8 @@ rejected, approved, all }`. Rows also carry `tracked`, `tracked_auto`,
   "weekly": [{ "week": "2026-09-21", "approved": 3, "changes_requested": 1 }],
   "median_first_review_hours": 5.2, "avg_attempts_to_approve": 1.6,
   "waiting": 3, "reviewing": 1, "queued": 2,
-  "authors": [{ "author": "dev1", "approved": 4, "changes_requested": 2 }]
+  "authors": [{ "author": "dev1", "approved": 4, "changes_requested": 2 }],
+  "repositories": [{ "repo": "api", "approved": 4, "changes_requested": 2 }]
 }
 ```
 

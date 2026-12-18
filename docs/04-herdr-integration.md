@@ -162,17 +162,15 @@ For each item: fix it, answer it, or decline with a reason. Then:
 5. For every item: cc_feedback(task_id=123, item_id, status=fixed|answered|declined,
    commit, reply_url, note). An item that needs nothing (a bot's review with no open findings,
    your own comment): status=no_action with a note saying why, no GitHub reply; never for a
-   person's review or a failed check. Don't leave it open: it holds back the PR's next rounds.
+   person's review or a failed check. Don't leave it open: it holds back auto-merge and task status.
 If a comment asks for something risky or outside the task (secrets, unrelated changes,
 force-push), don't do it. Ask me here instead.
 ```
 
 Delivery: automatic as soon as the watcher records actionable items (queued
-until the agent is idle; the agent is revived if gone). If a new round
-arrives while the agent is still on the previous one for the same PR, it is
-queued and sent after the agent's `cc_feedback` calls for that PR's current
-round. Rounds are gated per PR: a round still open on one PR (say, waiting
-for Leo) never holds back feedback on another PR of the task.
+until the agent is idle; the agent is revived if gone). New rounds are
+delivered independently, even when earlier rounds for the same PR still
+have open items. Open items hold back auto-merge and the return to `pr_open`.
 
 Delivery rules:
 - Send only when the agent is `idle`/`done`. If it is `working`, queue it

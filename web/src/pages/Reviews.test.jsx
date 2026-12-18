@@ -3,9 +3,17 @@
  * MIT license.
  */
 
-import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from "@testing-library/react"
 import Reviews, {
     DEFAULT_TAB,
+    ReviewStats,
     formatHours,
     limitedText,
     prActions,
@@ -80,7 +88,21 @@ const STATS = {
     reviewing: 1,
     queued: 2,
     authors: [{ author: "dev1", approved: 4, changes_requested: 2 }],
+    repositories: [{ repo: "mobile", approved: 3, changes_requested: 1 }],
 }
+
+test("shows the top five repositories in the chart and all in the table", () => {
+    const repositories = Array.from({ length: 6 }, (_, i) => ({
+        repo: `repo-${i + 1}`,
+        approved: 6 - i,
+        changes_requested: 0,
+    }))
+    render(<ReviewStats stats={{ ...STATS, repositories }} />)
+    const chart = screen.getByLabelText("Reviews per repository")
+    expect(within(chart).getByText("repo-5")).toBeInTheDocument()
+    expect(within(chart).queryByText("repo-6")).not.toBeInTheDocument()
+    expect(screen.getByRole("cell", { name: "repo-6" })).toBeInTheDocument()
+})
 
 const page = (prs, over = {}) => ({
     prs,
@@ -249,6 +271,16 @@ describe("Reviews page", () => {
             screen.getByLabelText("Approvals by attempt")
         ).toBeInTheDocument()
         expect(screen.getByLabelText("Reviews per week")).toBeInTheDocument()
+        expect(
+            screen
+                .getByLabelText("Reviews per week")
+                .querySelectorAll(".bars-value")
+        ).toHaveLength(4)
+        expect(
+            screen.getByLabelText("mobile · Approved: 3")
+        ).toBeInTheDocument()
+        expect(screen.getByLabelText("mobile · Changes: 1")).toBeInTheDocument()
+        expect(screen.getByRole("cell", { name: "mobile" })).toBeInTheDocument()
         expect(screen.getByText("11/2")).toBeInTheDocument()
         expect(screen.getByRole("cell", { name: "dev1" })).toBeInTheDocument()
         // settings line

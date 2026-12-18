@@ -258,7 +258,7 @@ end the current session record, `revive` with a fresh Codex agent).
 
 **Actions** (each logs an event; prompts go through `deliver`):
 `create-pr` (status must be `ready_for_pr`) → `createPrPrompt`;
-`address-feedback` → current round's open items → `feedbackPrompt`;
+`address-feedback` → all open PR rounds → `feedbackPrompt`;
 `clean` → `cleanPrompt` (status `done`); `close-agent` → `workspaceClose` of
 the live agent's workspace, only while herdr reports it `idle`/`done` (409
 `agent_busy` / `agent_not_found` otherwise), then the session ends (`gone`,
@@ -462,7 +462,7 @@ attached; a PR that is already merged is recorded as merged at claim time
    account that carries the hidden `<!-- cc-agent -->` line (agents end
    everything they post with it: they post from Leo's account, so a report
    such as farm results would otherwise come back as feedback and hold back
-   the PR's later rounds; from anyone else the line is ignored), the review is APPROVED with an empty/LGTM body,
+   auto-merge and the return to `pr_open`; from anyone else the line is ignored), the review is APPROVED with an empty/LGTM body,
    or the body is only "LGTM"/":+1:"/"👍"/"thanks". Everything else is
    actionable. **Reviewer bots** listed in config `github.actionableBots`
    (default `["review-bot"]`, the AI reviewer on acme repos) are
@@ -472,12 +472,11 @@ attached; a PR that is already merged is recorded as merged at claim time
 3. Actionable new items → `round = max(round)+1`, append items (status
    `open`), status → `pr_feedback`, `flags.now`, notify, and
    `workerService.deliver(feedbackPrompt, { reason:"pr_feedback",
-   dedupeKey:"round-<pr>-<round>" })`. If a round is still open, the new
-   items join a **queued** round. Round numbers are per task, the gating is
-   per PR: each PR's oldest open round is sent unless it was already sent
-   for that PR, so a PR waits only for its own open round (`roundResolved`
-   triggers the next). "Address feedback" does the same per PR and re-sends
-   a PR round that was already sent.
+   dedupeKey:"round-<pr>-<round>" })`. New items join an unsealed round;
+   once sealed, new items start another round. Every open unattempted PR
+   round is delivered independently, even if older rounds remain open. A
+   failed or uncertain delivery is not automatically resent. "Address
+   feedback" re-sends all open rounds when already attempted.
 4. **Verification** of agent-resolved items (`verified:false`, status
    fixed/answered/declined), per the doc 03 table: `fixed` → the commit
    exists on the PR (`commitsSince`), and for `ci_failure` the same check
@@ -497,8 +496,8 @@ attached; a PR that is already merged is recorded as merged at claim time
    feedback prompts. **Reopen** (`state` OPEN after a recorded close; GitHub
    may keep the old `closedAt`, so `state` wins): `closed_at` cleared,
    event `pr_reopened`; the
-   PR's oldest open round (minus items this poll's verification reopened)
-   is sent again under `resume-<pr>-<round>-<ms>` (the round keys now point
+   PR's open rounds (minus items this poll's verification reopened)
+   are sent again under `resume-<pr>-<round>-<ms>` (the round keys now point
    at cancelled outbox rows), status `pr_open` → `pr_feedback`, and the
    round is recorded as delivered (`via: "pr_reopened"`) or failed. When every deliverable is
    `no_change`, merged or closed without merge (`closed_at`), at least one
@@ -526,7 +525,7 @@ POST  /api/tasks/:id/prs/poll                       -> summary   ("Check now")
 POST  /api/tasks/:id/prs/claim      { url }         -> claim result (manual)
 POST  /api/tasks/:id/deliverables/:repo  { disposition: "no_change" } -> { task }
 PATCH /api/tasks/:id/feedback/:item { status: "open" }  (only from no_action)
-PATCH /api/tasks/:id/feedback/:item { status: "no_action", note? }  (only from open: settles, sends the next round, polls)
+PATCH /api/tasks/:id/feedback/:item { status: "no_action", note? }  (only from open: settles, sends unattempted rounds, polls)
 ```
 `taskExtras`: `{ prs: [pr_watch rows], pr_candidates: candidates(),
 reviews: latest review-orchestrator result per work folder }` (reviews via

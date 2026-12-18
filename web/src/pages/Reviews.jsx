@@ -14,6 +14,7 @@ import { EmptyState, SkeletonRows } from "../components/Skeleton.jsx"
 import { useToast } from "../components/Toasts.jsx"
 import Bars from "../components/charts/Bars.jsx"
 import Donut from "../components/charts/Donut.jsx"
+import RepositoryBars from "../components/charts/RepositoryBars.jsx"
 import { api as defaultApi, errorMessage } from "../lib/api.js"
 import { useDebounced, useEvents } from "../lib/hooks.js"
 import { relativeTime } from "../lib/time.js"
@@ -202,6 +203,7 @@ export function ReviewStats({ stats }) {
     const attempts = stats.attempts || {}
     const weekly = stats.weekly || []
     const authors = stats.authors || []
+    const repositories = stats.repositories || []
     return (
         <section className="rv-stats" aria-label="Review stats">
             <div className="rv-tiles">
@@ -234,7 +236,7 @@ export function ReviewStats({ stats }) {
                 />
             </div>
             <div className="rv-charts">
-                <div className="card rv-chart-card">
+                <div className="card rv-chart-card rv-chart-fill">
                     <h3 className="rv-chart-title">Approved on attempt</h3>
                     <Donut
                         label="Approvals by attempt"
@@ -245,7 +247,7 @@ export function ReviewStats({ stats }) {
                         }))}
                     />
                 </div>
-                <div className="card rv-chart-card">
+                <div className="card rv-chart-card rv-chart-fill">
                     <h3 className="rv-chart-title">Reviews per week</h3>
                     {weekly.length ? (
                         <Bars
@@ -254,7 +256,48 @@ export function ReviewStats({ stats }) {
                             series={WEEK_SERIES}
                             labelKey="week"
                             formatLabel={weekLabel}
+                            showValues
                         />
+                    ) : (
+                        <p className="muted">No reviews yet.</p>
+                    )}
+                </div>
+                <div className="card rv-chart-card">
+                    <h3 className="rv-chart-title">Reviews per repository</h3>
+                    {repositories.length ? (
+                        <RepositoryBars
+                            repositories={repositories.slice(0, 5)}
+                            series={WEEK_SERIES}
+                        />
+                    ) : (
+                        <p className="muted">No reviews yet.</p>
+                    )}
+                </div>
+                <div className="card rv-chart-card">
+                    <h3 className="rv-chart-title">Repositories</h3>
+                    {repositories.length ? (
+                        <table className="rv-authors">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Repository</th>
+                                    <th scope="col" title="Approved">
+                                        ✓
+                                    </th>
+                                    <th scope="col" title="Changes requested">
+                                        ✕
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {repositories.map((r) => (
+                                    <tr key={r.repo}>
+                                        <td>{r.repo}</td>
+                                        <td>{r.approved || 0}</td>
+                                        <td>{r.changes_requested || 0}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
                     ) : (
                         <p className="muted">No reviews yet.</p>
                     )}

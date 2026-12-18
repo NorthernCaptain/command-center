@@ -5,13 +5,13 @@
 
 // Shared PR-feedback helpers used by the PR watcher (which records rounds and
 // queues the feedback prompt) and the worker service ("Address feedback"):
-// both must build the same outbox dedupe key and agree on the current round.
+// both must build the same outbox dedupe key.
 
 /**
  * Hidden line a task agent ends every PR comment, reply and review body with.
  * Agents post from Leo's account: without it the PR watcher would take an
  * agent's own report for Leo's review input (and the open item would hold
- * back the PR's later rounds). The watcher honors it only from the PR
+ * back auto-merge). The watcher honors it only from the PR
  * author's account, so a reviewer cannot hide a comment with it.
  */
 export const AGENT_MARKER = "<!-- cc-agent -->"
@@ -56,18 +56,4 @@ export function feedbackDedupeKey(prUrl, round) {
     if (!Number.isInteger(round) || round < 1)
         throw new Error(`invalid feedback round: ${round}`)
     return `round-${pr.repo}-${pr.number}-${round}`
-}
-
-/**
- * The round to work on for one PR: the OLDEST round that still has an open
- * actionable item (later rounds wait until it is resolved), or null.
- * `items` = latest record per feedback item id.
- */
-export function currentRound(items, prUrl) {
-    let min = null
-    for (const it of items || []) {
-        if (it.pr !== prUrl || it.status !== "open" || !it.actionable) continue
-        if (min === null || it.round < min) min = it.round
-    }
-    return min
 }

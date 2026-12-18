@@ -1725,7 +1725,7 @@ describe("actions", () => {
         ).toBe("me")
     })
 
-    test("address-feedback: oldest open round per PR, shared dedupe keys", async () => {
+    test("address-feedback: all open rounds per PR, shared dedupe keys", async () => {
         const env = setup()
         await started(env)
         await expect(
@@ -1765,9 +1765,9 @@ describe("actions", () => {
             dedupe_key: "round-aws-lambda-2-2",
         })
         const r = await env.svc.action(1, "address-feedback")
-        expect(r.deliveries).toHaveLength(3)
+        expect(r.deliveries).toHaveLength(4)
         expect(r.delivery).toEqual(r.deliveries[0])
-        expect(r.deliveries[1]).toMatchObject({ duplicate: true, outbox_id: 1 })
+        expect(r.deliveries[3]).toMatchObject({ duplicate: true, outbox_id: 1 })
         const pr1Row = env.outbox.rows.find(
             (x) => x.dedupe_key === "round-aws-lambda-1-1"
         )
@@ -1776,6 +1776,10 @@ describe("actions", () => {
         expect(pr1Row.text).not.toContain("u-b")
         expect(pr1Row.text).not.toContain("u-e")
         expect(pr1Row.text).toContain(`(${env.store.task(1).branch})`)
+        expect(
+            env.outbox.rows.find((x) => x.dedupe_key === "round-aws-lambda-1-2")
+                .text
+        ).toContain("u-b")
         // non-GitHub URL: delivered without a key
         const odd = env.outbox.rows.find((x) => x.text.includes("not-a-pr"))
         expect(odd.dedupe_key).toBeNull()

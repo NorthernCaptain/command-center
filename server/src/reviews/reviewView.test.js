@@ -319,6 +319,22 @@ describe("tabs and search", () => {
 })
 
 describe("stats", () => {
+    test("returns the first 15 authors by review count", () => {
+        const decisions = Array.from({ length: 16 }, (_, i) => ({
+            state: "APPROVED",
+            submitted_at: iso(DAY),
+            author: `dev${i}`,
+        }))
+        decisions.push({ ...decisions[15], state: "CHANGES_REQUESTED" })
+        const stats = computeStats({ prs: [], decisions, runs: [], nowMs: NOW })
+        expect(stats.authors).toHaveLength(15)
+        expect(stats.authors[0]).toEqual({
+            author: "dev15",
+            approved: 1,
+            changes_requested: 1,
+        })
+    })
+
     test("weekStart is the Monday (UTC)", () => {
         expect(weekStart(Date.parse("2026-11-14T12:00:00Z"))).toBe("2026-11-09")
         expect(weekStart(Date.parse("2026-11-09T00:00:00Z"))).toBe("2026-11-09")
@@ -441,5 +457,25 @@ describe("stats", () => {
             nowMs: NOW,
         })
         expect(even.median_first_review_hours).toBe(2)
+    })
+
+    test("repository totals count recent approved and requested-changes reviews", () => {
+        const decisions = [
+            { repo: "api", state: "APPROVED", submitted_at: iso(DAY) },
+            {
+                repo: "api",
+                state: "CHANGES_REQUESTED",
+                submitted_at: iso(2 * DAY),
+            },
+            { repo: "web", state: "APPROVED", submitted_at: iso(3 * DAY) },
+            { repo: "web", state: "DISMISSED", submitted_at: iso(DAY) },
+            { repo: "old", state: "APPROVED", submitted_at: iso(40 * DAY) },
+        ]
+        expect(
+            computeStats({ prs: [], decisions, nowMs: NOW }).repositories
+        ).toEqual([
+            { repo: "api", approved: 1, changes_requested: 1 },
+            { repo: "web", approved: 1, changes_requested: 0 },
+        ])
     })
 })

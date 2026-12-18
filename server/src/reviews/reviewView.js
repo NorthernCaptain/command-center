@@ -295,7 +295,18 @@ export function computeStats({
         .filter((h) => Number.isFinite(h) && h >= 0)
 
     const authors = new Map()
+    const byRepo = new Map()
     for (const d of recent) {
+        if (d.repo && ["APPROVED", "CHANGES_REQUESTED"].includes(d.state)) {
+            const r = byRepo.get(d.repo) || {
+                repo: d.repo,
+                approved: 0,
+                changes_requested: 0,
+            }
+            if (d.state === "APPROVED") r.approved++
+            else r.changes_requested++
+            byRepo.set(d.repo, r)
+        }
         if (!d.author) continue
         const a = authors.get(d.author) || {
             author: d.author,
@@ -330,6 +341,13 @@ export function computeStats({
         ).length,
         reviewing: runs.filter((r) => r.status !== "queued").length,
         queued: runs.filter((r) => r.status === "queued").length,
+        repositories: [...byRepo.values()].sort(
+            (a, b) =>
+                b.approved +
+                    b.changes_requested -
+                    a.approved -
+                    a.changes_requested || a.repo.localeCompare(b.repo)
+        ),
         authors: [...authors.values()]
             .sort(
                 (a, b) =>
@@ -337,6 +355,6 @@ export function computeStats({
                     b.changes_requested -
                     (a.approved + a.changes_requested)
             )
-            .slice(0, 8),
+            .slice(0, 15),
     }
 }
